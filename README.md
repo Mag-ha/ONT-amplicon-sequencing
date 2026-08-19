@@ -1,1 +1,122 @@
 # ONT-ITS-amplicon-sequencing
+
+Nextflow (DSL2) pipeline for Oxford Nanopore ITS amplicon sequencing: takes
+pooled, non-demultiplexed fastq from a MinKNOW run and produces per-sample
+ITS1 / 5.8S / ITS2 / full-ITS FASTA files.
+
+Target amplicon: `V9G_ONT_F` / `LR5_ONT_R` primers (partial SSU – ITS1 –
+5.8S – ITS2 – partial LSU, ~1000-2000 bp). Barcoding kit: `SQK-NBD114-24`.
+
+## Pipeline
+
+```
+pooled fastq_pass/*.fastq.gz
+  -> concat
+  -> qcat demux (SQK-NBD114-24 / NBD114)                    [per barcode]
+  -> NanoPlot (pre-filter QC)
+  -> porechop_abi (adapter trim)
+  -> chopper (length + quality filter, window around 1000-2000bp)
+  -> depth check
+       low depth  ----------------------------------\
+       high depth -> downsample -> minimap2+miniasm   |
+                         \_ (0 contigs) ---------------+--> downsample -> spoa
+                         \_ (>=1 contig) --------------|
+                                                        v
+                                              draft consensus (1 per sample)
+  -> racon x2 (minimap2 remap each round, on full filtered reads)
+  -> medaka (model must match your basecaller, see below)
+  -> cutadapt (linked primer trim, both orientations)
+  -> ITSx -> ITS1.fasta / 5_8S.fasta / ITS2.fasta / full.fasta
+  -> MultiQC (aggregate NanoPlot + cutadapt reports)
+```
+
+Samples with too few reads to build a reliable miniasm overlap graph, and
+samples where miniasm still produces zero contigs, automatically fall back
+to a direct `spoa` partial-order-alignment consensus.
+
+## Requirements
+
+- Nextflow >= 23.10
+- Conda/Mamba (Miniforge recommended) with the `bioconda` + `conda-forge`
+  channels configured — Nextflow creates one conda env per process
+  automatically via each module's `conda` directive, no manual env setup
+  needed.
+- `ITSx` requires HMMER, which bioconda pulls in automatically as a
+  dependency.
+
+### WSL2 setup
+
+```bash
+# Miniforge (conda + mamba)
+curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
+bash Miniforge3-Linux-x86_64.sh -b -p ~/miniforge3
+~/miniforge3/bin/conda init bash
+
+# Java + Nextflow
+sudo apt update && sudo apt install -y openjdk-17-jre-headless
+curl -s https://get.nextflow.io | bash
+sudo mv nextflow /usr/local/bin/
+
+conda config --add channels bioconda
+conda config --add channels conda-forge
+conda config --set channel_priority strict
+```
+
+Keep this repo and Nextflow's `work/` directory on the Linux filesystem
+(e.g. `~/projects/...`), not under `/mnt/c/...` — cross-filesystem I/O
+through the WSL 9p bridge is much slower and Nextflow does a lot of small
+file I/O.
+
+## Required parameters
+
+- `--input_dir` — directory of pooled, non-demultiplexed fastq/fastq.gz
+  files (e.g. MinKNOW's `fastq_pass/`).
+- `--medaka_model` — must match the basecalling model used in MinKNOW.
+  Find it in the run's `final_summary_*.txt` (basecalling model field), or
+  list valid names with `medaka tools list_models`. Example:
+  `r1041_e82_400bps_sup_v5.0.0`.
+
+## Optional parameters (see `nextflow.config` for full list + defaults)
+
+- `--samplesheet` — CSV with header `barcode,sample_id` to rename e.g.
+  `barcode01` -> a real sample name. Unlisted barcodes keep their qcat name.
+  ```csv
+  barcode,sample_id
+  barcode01,SampleA
+  barcode02,SampleB
+  ```
+- `--amplicon_min` / `--amplicon_max` — expected amplicon size (default
+  1000/2000, matching the V9G/LR5 primers).
+- `--min_reads_for_assembly` — read count below which a sample skips
+  miniasm and goes straight to spoa (default 20).
+- `--downsample_reads` — cap on reads fed into assembly/consensus per
+  sample (default 300).
+- `--racon_rounds` — number of racon polishing rounds (default 2).
+- `--itsx_taxon` — ITSx `-t` profile (default `fungi`).
+
+## Running
+
+```bash
+nextflow run main.nf \
+  --input_dir /path/to/fastq_pass \
+  --medaka_model r1041_e82_400bps_sup_v5.0.0 \
+  --samplesheet samplesheet.csv \
+  -resume
+```
+
+Results land in `results/` (override with `--outdir`), organized by
+pipeline stage; final ITS FASTAs are under `results/08_itsx/<sample>/`.
+
+## Notes / things to verify before trusting results on real data
+
+- `qcat`'s barcode kit definitions are unmaintained since ~2020. SQK-NBD114
+  reuses the same NB01-24 barcode sequences as older native barcoding kits,
+  so the `NBD114` kit name should work, but verify with `qcat --list-kits`
+  and spot-check a few demuxed files. If you have Dorado installed
+  separately, `dorado demux --kit-name SQK-NBD114-24 --emit-fastq` is a
+  more current alternative and can be swapped in for the `QCAT_DEMUX`
+  module.
+- `porechop` itself is unmaintained; this pipeline uses `porechop_abi`.
+- Chimera detection and taxonomic classification (e.g. against UNITE) are
+  intentionally out of scope for this pipeline — it stops at trimmed,
+  ITSx-partitioned FASTA per sample.

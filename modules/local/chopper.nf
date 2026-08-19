@@ -1,0 +1,18 @@
+process CHOPPER_FILTER {
+    tag "$meta.id"
+    publishDir "${params.outdir}/04_length_filter/${meta.id}", mode: 'copy'
+    conda 'bioconda::chopper'
+
+    input:
+    tuple val(meta), path(fastq)
+
+    output:
+    tuple val(meta), path("${meta.id}.filtered.fastq.gz"), emit: fastq
+
+    script:
+    def minlen = params.amplicon_min - params.length_pad
+    def maxlen = params.amplicon_max + params.length_pad
+    """
+    zcat -f ${fastq} | chopper -q ${params.min_quality} -l ${minlen} --maxlength ${maxlen} | gzip > ${meta.id}.filtered.fastq.gz
+    """
+}
