@@ -112,9 +112,28 @@ file I/O.
 
 ```bash
 nextflow run main.nf \
-  --input_dir /path/to/fastq_pass \
+  --input_dir /path/to/experiment_or_fastq_pass_dir \
+  --outdir /path/to/results \
   --medaka_model r1041_e82_400bps_sup_v5.0.0 \
   --samplesheet samplesheet.csv \
+  -work-dir /path/to/local/scratch \
+  -resume
+```
+
+`--input_dir` can be the exact `fastq_pass/` folder, or any parent above it
+(e.g. the experiment folder MinKNOW created) — see "Required parameters"
+below. A WSL2-specific example, matching the local/shared-drive layout
+discussed while setting this pipeline up: raw data on a Windows drive,
+Nextflow's scratch `work/` dir kept on local Linux disk for speed, results
+published to a shared drive:
+
+```bash
+RUN_ID=20260713_ITS_run1
+nextflow run main.nf \
+  --input_dir "/mnt/d/nanopore_raw_data/ampliconrun20260713" \
+  --outdir    "/media/share/pipeline_runs/ONT-ITS-amplicon/${RUN_ID}/results" \
+  -work-dir   "$HOME/nf-work/${RUN_ID}" \
+  --medaka_model r1041_e82_400bps_sup_v5.0.0 \
   -resume
 ```
 
