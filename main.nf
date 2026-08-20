@@ -3,7 +3,7 @@
 nextflow.enable.dsl = 2
 
 include { CONCAT_FASTQ    } from './modules/local/concat_fastq.nf'
-include { QCAT_DEMUX      } from './modules/local/qcat_demux.nf'
+include { DORADO_DEMUX    } from './modules/local/dorado_demux.nf'
 include { NANOPLOT        } from './modules/local/nanoplot.nf'
 include { PORECHOP_ABI    } from './modules/local/porechop_abi.nf'
 include { CHOPPER_FILTER  } from './modules/local/chopper.nf'
@@ -32,11 +32,19 @@ workflow {
         .collect()
 
     CONCAT_FASTQ(ch_fastq_files)
-    QCAT_DEMUX(CONCAT_FASTQ.out.fastq)
+    DORADO_DEMUX(CONCAT_FASTQ.out.fastq)
 
-    ch_barcode_fastqs = QCAT_DEMUX.out.barcode_fastqs
+    // Normalize demux tool output filenames (e.g. dorado's
+    // "SQK-NBD114-24_barcode01.fastq") down to a plain "barcode01" id, so
+    // the rest of the pipeline and the samplesheet don't care which demux
+    // tool produced the files.
+    ch_barcode_fastqs = DORADO_DEMUX.out.barcode_fastqs
         .flatten()
-        .map { fq -> tuple(fq.baseName, fq) }
+        .map { fq ->
+            def m = (fq.baseName =~ /barcode\d+/)
+            def bc_id = m.find() ? m.group() : fq.baseName
+            tuple(bc_id, fq)
+        }
 
     if (params.samplesheet) {
         ch_sample_map = Channel.fromPath(params.samplesheet, checkIfExists: true)

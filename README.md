@@ -12,7 +12,7 @@ Target amplicon: `V9G_ONT_F` / `LR5_ONT_R` primers (partial SSU – ITS1 –
 ```
 pooled fastq_pass/*.fastq.gz
   -> concat
-  -> qcat demux (SQK-NBD114-24 / NBD114)                    [per barcode]
+  -> dorado demux (--kit-name SQK-NBD114-24)                 [per barcode]
   -> NanoPlot (pre-filter QC)
   -> porechop_abi (adapter trim)
   -> chopper (length + quality filter, window around 1000-2000bp)
@@ -43,6 +43,12 @@ to a direct `spoa` partial-order-alignment consensus.
   needed.
 - `ITSx` requires HMMER, which bioconda pulls in automatically as a
   dependency.
+- **Dorado**, installed separately — it is not on Bioconda. Download a
+  release from https://github.com/nanoporetech/dorado/releases, unpack it,
+  and either put its `bin/` on `PATH` or set `--dorado_path
+  /path/to/dorado`. The `DORADO_DEMUX` process calls it directly (no conda
+  env). A CPU-only build is enough for demultiplexing (no GPU needed for
+  this step).
 
 ### WSL2 setup
 
@@ -79,7 +85,7 @@ file I/O.
 ## Optional parameters (see `nextflow.config` for full list + defaults)
 
 - `--samplesheet` — CSV with header `barcode,sample_id` to rename e.g.
-  `barcode01` -> a real sample name. Unlisted barcodes keep their qcat name.
+  `barcode01` -> a real sample name. Unlisted barcodes keep their demux name.
   ```csv
   barcode,sample_id
   barcode01,SampleA
@@ -109,13 +115,16 @@ pipeline stage; final ITS FASTAs are under `results/08_itsx/<sample>/`.
 
 ## Notes / things to verify before trusting results on real data
 
-- `qcat`'s barcode kit definitions are unmaintained since ~2020. SQK-NBD114
-  reuses the same NB01-24 barcode sequences as older native barcoding kits,
-  so the `NBD114` kit name should work, but verify with `qcat --list-kits`
-  and spot-check a few demuxed files. If you have Dorado installed
-  separately, `dorado demux --kit-name SQK-NBD114-24 --emit-fastq` is a
-  more current alternative and can be swapped in for the `QCAT_DEMUX`
-  module.
+- Demux uses `dorado demux`, which needs Dorado installed and reachable
+  (`--dorado_path`, default assumes `dorado` is on `PATH`). Run `dorado
+  demux --help` once to confirm the flags used in
+  `modules/local/dorado_demux.nf` match your installed version, and check
+  the actual barcode output filenames it produces — the pipeline extracts
+  the `barcodeNN` id from the filename via regex, which should be robust to
+  Dorado's usual `<kit_name>_barcodeNN.fastq` naming, but verify against a
+  real run. A `modules/local/qcat_demux.nf` module is also kept in the repo
+  as a Bioconda-only fallback (no external binary needed) if Dorado isn't
+  available — swap it back into `main.nf` in place of `DORADO_DEMUX` if so.
 - `porechop` itself is unmaintained; this pipeline uses `porechop_abi`.
 - Chimera detection and taxonomic classification (e.g. against UNITE) are
   intentionally out of scope for this pipeline — it stops at trimmed,
