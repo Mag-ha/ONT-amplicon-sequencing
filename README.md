@@ -76,7 +76,15 @@ file I/O.
 ## Required parameters
 
 - `--input_dir` — directory of pooled, non-demultiplexed fastq/fastq.gz
-  files (e.g. MinKNOW's `fastq_pass/`).
+  files. Can point directly at a `fastq_pass/` folder, or at any parent
+  above it (e.g. the experiment folder MinKNOW created) — the pipeline
+  searches recursively for a single `fastq_pass` directory and uses that,
+  so you don't need to know the exact `<sample_id>/<run_id>/` nesting
+  MinKNOW generates for a given run. Only `fastq_pass` reads are used
+  (`fastq_fail` is intentionally ignored even if present nearby). Errors
+  out if it finds more than one `fastq_pass` directory underneath, or none
+  and no fastq files directly in `--input_dir` either — in either case,
+  point `--input_dir` at the exact folder you mean.
 - `--medaka_model` — must match the basecalling model used in MinKNOW.
   Find it in the run's `final_summary_*.txt` (basecalling model field), or
   list valid names with `medaka tools list_models`. Example:

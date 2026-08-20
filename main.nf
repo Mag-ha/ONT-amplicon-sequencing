@@ -19,16 +19,50 @@ include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
 include { MULTIQC         } from './modules/local/multiqc.nf'
 
 if (!params.input_dir) {
-    error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/)"
+    error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/, or a parent folder containing it)"
 }
 if (!params.medaka_model) {
     error "Missing required parameter --medaka_model. Find it in the run's final_summary_*.txt (basecalling model field) or via `medaka tools list_models`."
 }
 
+// MinKNOW nests fastq_pass under <experiment>/<sample_id>/<run_id>/fastq_pass/,
+// with the intermediate folder names varying per run. Accept --input_dir
+// pointing either directly at fastq_pass, or at any parent above it, and
+// locate the actual fastq_pass directory automatically.
+def resolveFastqDir(String input_dir) {
+    def base = file(input_dir)
+    if (!base.exists()) {
+        error "--input_dir does not exist: ${input_dir}"
+    }
+    def baseFile = base.toFile()
+
+    def hasFastqDirectly = baseFile.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
+    if (hasFastqDirectly) {
+        return base
+    }
+
+    def candidates = []
+    baseFile.eachFileRecurse { f ->
+        if (f.isDirectory() && f.name == 'fastq_pass') {
+            candidates << f
+        }
+    }
+    if (candidates.isEmpty()) {
+        error "No fastq(.gz) files directly in --input_dir (${input_dir}), and no 'fastq_pass' directory found underneath it. Point --input_dir at the exact folder containing your fastq files, or a parent of a 'fastq_pass' directory."
+    }
+    if (candidates.size() > 1) {
+        error "Found multiple 'fastq_pass' directories under ${input_dir}:\n" +
+            candidates.collect { "  - ${it}" }.join('\n') +
+            "\nPoint --input_dir at the specific run's fastq_pass folder (or its direct parent) instead."
+    }
+    return file(candidates[0].toString())
+}
+
 workflow {
 
     // ---- 1. Gather + demultiplex ---------------------------------------
-    ch_fastq_files = Channel.fromPath("${params.input_dir}/*.{fastq,fastq.gz}", checkIfExists: true)
+    ch_fastq_dir   = resolveFastqDir(params.input_dir)
+    ch_fastq_files = Channel.fromPath("${ch_fastq_dir}/*.{fastq,fastq.gz}", checkIfExists: true)
         .collect()
 
     CONCAT_FASTQ(ch_fastq_files)
