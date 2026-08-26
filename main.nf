@@ -12,7 +12,8 @@ include { SEQKIT_SAMPLE as SEQKIT_SAMPLE_MINIASM } from './modules/local/seqkit_
 include { SEQKIT_SAMPLE as SEQKIT_SAMPLE_SPOA    } from './modules/local/seqkit_sample.nf'
 include { MINIASM_ASSEMBLE } from './modules/local/miniasm_assemble.nf'
 include { SPOA_CONSENSUS  } from './modules/local/spoa_consensus.nf'
-include { RACON_POLISH    } from './modules/local/racon_polish.nf'
+include { RACON_POLISH as RACON_POLISH_1 } from './modules/local/racon_polish.nf'
+include { RACON_POLISH as RACON_POLISH_2 } from './modules/local/racon_polish.nf'
 include { MEDAKA_POLISH   } from './modules/local/medaka_polish.nf'
 include { CUTADAPT_TRIM   } from './modules/local/cutadapt_trim.nf'
 include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
@@ -136,8 +137,8 @@ workflow {
     // Nextflow's strict syntax, so the racon rounds are unrolled explicitly
     // rather than looped over params.racon_rounds.
     ch_to_polish = ch_draft.join(ch_filtered)                     // tuple(meta, draft, reads)
-    ch_racon1    = RACON_POLISH(ch_to_polish, 1).fasta.join(ch_filtered)  // tuple(meta, fasta, reads)
-    ch_racon2    = RACON_POLISH(ch_racon1, 2).fasta.join(ch_filtered)     // tuple(meta, fasta, reads)
+    ch_racon1    = RACON_POLISH_1(ch_to_polish, 1).fasta.join(ch_filtered)  // tuple(meta, fasta, reads)
+    ch_racon2    = RACON_POLISH_2(ch_racon1, 2).fasta.join(ch_filtered)     // tuple(meta, fasta, reads)
 
     ch_medaka_out = MEDAKA_POLISH(ch_racon2).fasta   // tuple(meta, fasta)
 
