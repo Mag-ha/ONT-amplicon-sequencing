@@ -131,14 +131,15 @@ workflow {
     // ---- 6. Unified draft consensus, one per sample -----------------------
     ch_draft = ch_miniasm_ok.mix(ch_spoa_out)
 
-    // ---- 7. Polish: N rounds of racon (on full filtered reads) -> medaka --
-    ch_current = ch_draft.join(ch_filtered)   // tuple(meta, draft, reads)
-    (1..(params.racon_rounds as int)).each { r ->
-        ch_racon_out = RACON_POLISH(ch_current, r).fasta   // tuple(meta, fasta)
-        ch_current   = ch_racon_out.join(ch_filtered)      // tuple(meta, fasta, reads)
-    }
+    // ---- 7. Polish: 2 rounds of racon (on full filtered reads) -> medaka --
+    // Process calls can't happen inside a Groovy closure (e.g. `.each`) under
+    // Nextflow's strict syntax, so the racon rounds are unrolled explicitly
+    // rather than looped over params.racon_rounds.
+    ch_to_polish = ch_draft.join(ch_filtered)                     // tuple(meta, draft, reads)
+    ch_racon1    = RACON_POLISH(ch_to_polish, 1).fasta.join(ch_filtered)  // tuple(meta, fasta, reads)
+    ch_racon2    = RACON_POLISH(ch_racon1, 2).fasta.join(ch_filtered)     // tuple(meta, fasta, reads)
 
-    ch_medaka_out = MEDAKA_POLISH(ch_current).fasta   // tuple(meta, fasta)
+    ch_medaka_out = MEDAKA_POLISH(ch_racon2).fasta   // tuple(meta, fasta)
 
     // ---- 8. Primer trim -> ITSx -------------------------------------------
     CUTADAPT_TRIM(ch_medaka_out)

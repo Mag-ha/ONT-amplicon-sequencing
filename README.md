@@ -105,8 +105,12 @@ file I/O.
   miniasm and goes straight to spoa (default 20).
 - `--downsample_reads` — cap on reads fed into assembly/consensus per
   sample (default 300).
-- `--racon_rounds` — number of racon polishing rounds (default 2).
 - `--itsx_taxon` — ITSx `-t` profile (default `fungi`).
+
+Racon polishing is fixed at 2 rounds (not configurable) — Nextflow's
+strict syntax forbids calling a process from inside a Groovy loop/closure,
+so the rounds are unrolled as explicit calls in `main.nf` rather than
+looped over a parameter.
 
 ## Running
 
