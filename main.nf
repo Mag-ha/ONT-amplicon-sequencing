@@ -31,8 +31,9 @@ def resolveFastqDir(String input_dir) {
     }
     def baseFile = base.toFile()
 
-    def hasFastqDirectly = baseFile.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
-    if (hasFastqDirectly) {
+    def hasFastqDirectly      = baseFile.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
+    def hasBarcodeDirsDirectly = baseFile.listFiles()?.any { it.isDirectory() && it.name ==~ /barcode\d+/ }
+    if (hasFastqDirectly || hasBarcodeDirsDirectly) {
         return base
     }
 
@@ -43,7 +44,7 @@ def resolveFastqDir(String input_dir) {
         }
     }
     if (candidates.isEmpty()) {
-        error "No fastq(.gz) files directly in --input_dir (${input_dir}), and no 'fastq_pass' directory found underneath it. Point --input_dir at the exact folder containing your fastq files, or a parent of a 'fastq_pass' directory."
+        error "No fastq(.gz) files or barcodeNN subfolders directly in --input_dir (${input_dir}), and no 'fastq_pass' directory found underneath it. Point --input_dir at the exact folder containing your fastq files (or barcode subfolders), or a parent of a 'fastq_pass' directory."
     }
     if (candidates.size() > 1) {
         error "Found multiple 'fastq_pass' directories under ${input_dir}:\n" +
