@@ -11,9 +11,9 @@ Target amplicon: `V9G_ONT_F` / `LR5_ONT_R` primers (partial SSU – ITS1 –
 
 ```
 fastq_pass/
-  -> already split into fastq_pass/barcodeNN/ subfolders by MinKNOW?
-       yes -> concat each barcode's chunks directly              [per barcode]
-       no  -> concat everything -> dorado demux (--kit-name ...) [per barcode]
+  -> already split into per-sample subfolders by MinKNOW? (any naming)
+       yes -> concat each subfolder's chunks directly             [per sample]
+       no  -> concat everything -> dorado demux (--kit-name ...)  [per barcode]
   -> NanoPlot (pre-filter QC)
   -> porechop_abi (adapter trim)
   -> chopper (length + quality filter, window around 1000-2000bp)
@@ -36,12 +36,17 @@ samples where miniasm still produces zero contigs, automatically fall back
 to a direct `spoa` partial-order-alignment consensus.
 
 **Demux detection:** the pipeline checks whether `fastq_pass` already
-contains subfolders matching `barcodeNN` (MinKNOW does this automatically
-when a barcoding kit is set for the run, even if you never ran a separate
-demux step) — if so, it just concatenates each barcode folder's fastq(.gz)
-chunks directly, with no assumption about how many barcodes or chunks per
-barcode there are. Only falls back to pooling everything and running
-`dorado demux` if `fastq_pass` is flat (no barcode subfolders).
+contains subfolders that directly hold fastq(.gz) files (MinKNOW does this
+automatically when a barcoding kit is set for the run, even if you never
+ran a separate demux step afterward) — if so, it concatenates each
+subfolder's chunks directly, using the subfolder's own name as the
+sample/barcode id. No naming convention is assumed for these subfolders
+(they don't need to be called `barcodeNN` or follow any pattern) and no
+fixed count is assumed for how many there are or how many chunks each
+holds — the only folder name treated specially is a literal `unclassified`
+(case-insensitive), which is always excluded. Only falls back to pooling
+everything and running `dorado demux` if `fastq_pass` is flat (no
+subfolders at all).
 
 ## Requirements
 
@@ -101,8 +106,14 @@ file I/O.
 
 ## Optional parameters (see `nextflow.config` for full list + defaults)
 
-- `--samplesheet` — CSV with header `barcode,sample_id` to rename e.g.
-  `barcode01` -> a real sample name. Unlisted barcodes keep their demux name.
+- `--samplesheet` — CSV with header `barcode,sample_id` to rename a
+  barcode/subfolder id to a real sample name. The `barcode` column must
+  match exactly whatever id the pipeline actually used for that sample —
+  the subfolder's own name if `fastq_pass` was already split per-sample, or
+  the `barcodeNN`-style id Dorado assigns if it had to run demux itself.
+  Check `results/<stage>/` output folder names, or the pipeline's log, if
+  unsure what a given sample's id came out as. Unlisted ids keep their
+  original name.
   ```csv
   barcode,sample_id
   barcode01,SampleA

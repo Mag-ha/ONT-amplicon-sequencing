@@ -20,6 +20,19 @@ include { CUTADAPT_TRIM   } from './modules/local/cutadapt_trim.nf'
 include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
 include { MULTIQC         } from './modules/local/multiqc.nf'
 
+// A "sample subfolder" is any directory -- whatever it's named, no naming
+// convention assumed -- that directly contains fastq(.gz) files, other than
+// one literally named "unclassified" (the fixed name ONT tools use for
+// reads that couldn't be assigned to a barcode).
+def findSampleSubdirs(java.io.File dirFile) {
+    def subdirs = dirFile.listFiles()?.findAll { candidate ->
+        candidate.isDirectory() &&
+        candidate.name.toLowerCase() != 'unclassified' &&
+        candidate.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
+    } ?: []
+    return subdirs.sort { it.name }
+}
+
 // MinKNOW nests fastq_pass under <experiment>/<sample_id>/<run_id>/fastq_pass/,
 // with the intermediate folder names varying per run. Accept --input_dir
 // pointing either directly at fastq_pass, or at any parent above it, and
@@ -31,9 +44,9 @@ def resolveFastqDir(String input_dir) {
     }
     def baseFile = base.toFile()
 
-    def hasFastqDirectly      = baseFile.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
-    def hasBarcodeDirsDirectly = baseFile.listFiles()?.any { it.isDirectory() && it.name ==~ /barcode\d+/ }
-    if (hasFastqDirectly || hasBarcodeDirsDirectly) {
+    def hasFastqDirectly = baseFile.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
+    def hasSampleSubdirs = !findSampleSubdirs(baseFile).isEmpty()
+    if (hasFastqDirectly || hasSampleSubdirs) {
         return base
     }
 
@@ -44,7 +57,7 @@ def resolveFastqDir(String input_dir) {
         }
     }
     if (candidates.isEmpty()) {
-        error "No fastq(.gz) files or barcodeNN subfolders directly in --input_dir (${input_dir}), and no 'fastq_pass' directory found underneath it. Point --input_dir at the exact folder containing your fastq files (or barcode subfolders), or a parent of a 'fastq_pass' directory."
+        error "No fastq(.gz) files or per-sample subfolders directly in --input_dir (${input_dir}), and no 'fastq_pass' directory found underneath it. Point --input_dir at the exact folder containing your fastq files (or per-sample subfolders), or a parent of a 'fastq_pass' directory."
     }
     if (candidates.size() > 1) {
         error "Found multiple 'fastq_pass' directories under ${input_dir}:\n" +
@@ -54,15 +67,13 @@ def resolveFastqDir(String input_dir) {
     return file(candidates[0].toString())
 }
 
-// MinKNOW sometimes already classifies reads into per-barcode subfolders
-// inside fastq_pass (fastq_pass/barcode01/, fastq_pass/barcode02/, ...),
-// each holding an arbitrary number of fastq(.gz) chunks -- if a barcoding
-// kit was set for the run, even without a separate demux step afterward.
-// Detect this layout automatically; number of barcodes and chunks per
-// barcode are not assumed.
+// MinKNOW sometimes already classifies reads into per-sample subfolders
+// inside fastq_pass, each holding an arbitrary number of fastq(.gz) chunks --
+// if a barcoding kit was set for the run, even without a separate demux step
+// afterward. Detect this layout automatically; no naming convention or fixed
+// count is assumed for the subfolders or chunks within them.
 def detectBarcodeDirs(fastqDir) {
-    def dirs = fastqDir.toFile().listFiles()?.findAll { it.isDirectory() && it.name ==~ /barcode\d+/ } ?: []
-    return dirs.sort { it.name }.collect { file(it.toString()) }
+    return findSampleSubdirs(fastqDir.toFile()).collect { file(it.toString()) }
 }
 
 workflow {
