@@ -18,13 +18,6 @@ include { CUTADAPT_TRIM   } from './modules/local/cutadapt_trim.nf'
 include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
 include { MULTIQC         } from './modules/local/multiqc.nf'
 
-if (!params.input_dir) {
-    error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/, or a parent folder containing it)"
-}
-if (!params.medaka_model) {
-    error "Missing required parameter --medaka_model. Find it in the run's final_summary_*.txt (basecalling model field) or via `medaka tools list_models`."
-}
-
 // MinKNOW nests fastq_pass under <experiment>/<sample_id>/<run_id>/fastq_pass/,
 // with the intermediate folder names varying per run. Accept --input_dir
 // pointing either directly at fastq_pass, or at any parent above it, and
@@ -59,6 +52,13 @@ def resolveFastqDir(String input_dir) {
 }
 
 workflow {
+
+    if (!params.input_dir) {
+        error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/, or a parent folder containing it)"
+    }
+    if (!params.medaka_model) {
+        error "Missing required parameter --medaka_model. Find it in the run's final_summary_*.txt (basecalling model field) or via `medaka tools list_models`."
+    }
 
     // ---- 1. Gather + demultiplex ---------------------------------------
     ch_fastq_dir   = resolveFastqDir(params.input_dir)
