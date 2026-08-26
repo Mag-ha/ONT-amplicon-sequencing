@@ -6,7 +6,7 @@ process COUNT_READS {
     tuple val(meta), path(fastq)
 
     output:
-    tuple val(meta), path(fastq), env(N_READS), emit: counted
+    tuple val(meta), path(fastq), env('N_READS'), emit: counted
 
     script:
     """

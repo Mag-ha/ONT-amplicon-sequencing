@@ -7,7 +7,7 @@ process MINIASM_ASSEMBLE {
     tuple val(meta), path(fastq)
 
     output:
-    tuple val(meta), path("${meta.id}.miniasm.fasta"), env(N_CONTIGS), emit: result
+    tuple val(meta), path("${meta.id}.miniasm.fasta"), env('N_CONTIGS'), emit: result
 
     script:
     """
