@@ -1,6 +1,6 @@
 process CUTADAPT_TRIM {
-    tag "$meta.id"
-    publishDir "${params.outdir}/07_primer_trim/${meta.id}", mode: 'copy'
+    tag { "$meta.id" }
+    publishDir { "${params.outdir}/07_primer_trim/${meta.id}" }, mode: 'copy'
     conda 'bioconda::cutadapt'
 
     input:

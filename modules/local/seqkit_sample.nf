@@ -1,5 +1,5 @@
 process SEQKIT_SAMPLE {
-    tag "$meta.id"
+    tag { "$meta.id" }
     conda 'bioconda::seqkit'
 
     input:

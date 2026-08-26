@@ -1,6 +1,6 @@
 process ITSX_EXTRACT {
-    tag "$meta.id"
-    publishDir "${params.outdir}/08_itsx/${meta.id}", mode: 'copy'
+    tag { "$meta.id" }
+    publishDir { "${params.outdir}/08_itsx/${meta.id}" }, mode: 'copy'
     conda 'bioconda::itsx'
 
     input:

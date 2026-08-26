@@ -1,5 +1,5 @@
 process COUNT_READS {
-    tag "$meta.id"
+    tag { "$meta.id" }
     conda 'bioconda::seqkit'
 
     input:

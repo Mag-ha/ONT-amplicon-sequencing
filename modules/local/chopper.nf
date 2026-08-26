@@ -1,6 +1,6 @@
 process CHOPPER_FILTER {
-    tag "$meta.id"
-    publishDir "${params.outdir}/04_length_filter/${meta.id}", mode: 'copy'
+    tag { "$meta.id" }
+    publishDir { "${params.outdir}/04_length_filter/${meta.id}" }, mode: 'copy'
     conda 'bioconda::chopper'
 
     input:

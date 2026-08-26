@@ -1,5 +1,5 @@
 process RACON_POLISH {
-    tag "${meta.id}_round${round}"
+    tag { "${meta.id}_round${round}" }
     conda 'bioconda::racon bioconda::minimap2'
 
     input:

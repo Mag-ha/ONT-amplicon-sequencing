@@ -1,6 +1,6 @@
 process PORECHOP_ABI {
-    tag "$meta.id"
-    publishDir "${params.outdir}/03_trim_adapters/${meta.id}", mode: 'copy'
+    tag { "$meta.id" }
+    publishDir { "${params.outdir}/03_trim_adapters/${meta.id}" }, mode: 'copy'
     conda 'bioconda::porechop_abi'
 
     input:

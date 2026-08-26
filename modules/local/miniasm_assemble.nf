@@ -1,6 +1,6 @@
 process MINIASM_ASSEMBLE {
-    tag "$meta.id"
-    publishDir "${params.outdir}/05a_miniasm/${meta.id}", mode: 'copy'
+    tag { "$meta.id" }
+    publishDir { "${params.outdir}/05a_miniasm/${meta.id}" }, mode: 'copy'
     conda 'bioconda::miniasm bioconda::minimap2 bioconda::seqkit'
 
     input:

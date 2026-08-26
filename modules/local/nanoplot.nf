@@ -1,6 +1,6 @@
 process NANOPLOT {
-    tag "$meta.id"
-    publishDir "${params.outdir}/02_qc/${meta.id}", mode: 'copy'
+    tag { "$meta.id" }
+    publishDir { "${params.outdir}/02_qc/${meta.id}" }, mode: 'copy'
     conda 'bioconda::nanoplot'
 
     input:
