@@ -10,9 +10,10 @@ Target amplicon: `V9G_ONT_F` / `LR5_ONT_R` primers (partial SSU – ITS1 –
 ## Pipeline
 
 ```
-pooled fastq_pass/*.fastq.gz
-  -> concat
-  -> dorado demux (--kit-name SQK-NBD114-24)                 [per barcode]
+fastq_pass/
+  -> already split into fastq_pass/barcodeNN/ subfolders by MinKNOW?
+       yes -> concat each barcode's chunks directly              [per barcode]
+       no  -> concat everything -> dorado demux (--kit-name ...) [per barcode]
   -> NanoPlot (pre-filter QC)
   -> porechop_abi (adapter trim)
   -> chopper (length + quality filter, window around 1000-2000bp)
@@ -33,6 +34,14 @@ pooled fastq_pass/*.fastq.gz
 Samples with too few reads to build a reliable miniasm overlap graph, and
 samples where miniasm still produces zero contigs, automatically fall back
 to a direct `spoa` partial-order-alignment consensus.
+
+**Demux detection:** the pipeline checks whether `fastq_pass` already
+contains subfolders matching `barcodeNN` (MinKNOW does this automatically
+when a barcoding kit is set for the run, even if you never ran a separate
+demux step) — if so, it just concatenates each barcode folder's fastq(.gz)
+chunks directly, with no assumption about how many barcodes or chunks per
+barcode there are. Only falls back to pooling everything and running
+`dorado demux` if `fastq_pass` is flat (no barcode subfolders).
 
 ## Requirements
 

@@ -3,6 +3,7 @@
 nextflow.enable.dsl = 2
 
 include { CONCAT_FASTQ    } from './modules/local/concat_fastq.nf'
+include { CONCAT_PER_BARCODE } from './modules/local/concat_per_barcode.nf'
 include { DORADO_DEMUX    } from './modules/local/dorado_demux.nf'
 include { NANOPLOT        } from './modules/local/nanoplot.nf'
 include { PORECHOP_ABI    } from './modules/local/porechop_abi.nf'
@@ -52,6 +53,17 @@ def resolveFastqDir(String input_dir) {
     return file(candidates[0].toString())
 }
 
+// MinKNOW sometimes already classifies reads into per-barcode subfolders
+// inside fastq_pass (fastq_pass/barcode01/, fastq_pass/barcode02/, ...),
+// each holding an arbitrary number of fastq(.gz) chunks -- if a barcoding
+// kit was set for the run, even without a separate demux step afterward.
+// Detect this layout automatically; number of barcodes and chunks per
+// barcode are not assumed.
+def detectBarcodeDirs(fastqDir) {
+    def dirs = fastqDir.toFile().listFiles()?.findAll { it.isDirectory() && it.name ==~ /barcode\d+/ } ?: []
+    return dirs.sort { it.name }.collect { file(it.toString()) }
+}
+
 workflow {
 
     if (!params.input_dir) {
@@ -62,24 +74,40 @@ workflow {
     }
 
     // ---- 1. Gather + demultiplex ---------------------------------------
-    ch_fastq_dir   = resolveFastqDir(params.input_dir)
-    ch_fastq_files = Channel.fromPath("${ch_fastq_dir}/*.{fastq,fastq.gz}", checkIfExists: true)
-        .collect()
+    ch_fastq_dir  = resolveFastqDir(params.input_dir)
+    barcodeDirs   = detectBarcodeDirs(ch_fastq_dir)
 
-    CONCAT_FASTQ(ch_fastq_files)
-    DORADO_DEMUX(CONCAT_FASTQ.out.fastq)
-
-    // Normalize demux tool output filenames (e.g. dorado's
-    // "SQK-NBD114-24_barcode01.fastq") down to a plain "barcode01" id, so
-    // the rest of the pipeline and the samplesheet don't care which demux
-    // tool produced the files.
-    ch_barcode_fastqs = DORADO_DEMUX.out.barcode_fastqs
-        .flatten()
-        .map { fq ->
-            def m = (fq.baseName =~ /barcode\d+/)
-            def bc_id = m.find() ? m.group() : fq.baseName
-            tuple(bc_id, fq)
+    if (barcodeDirs) {
+        // Already split into per-barcode subfolders by MinKNOW -- just
+        // concatenate each barcode's chunks, no demux tool needed.
+        ch_barcode_fastq_sets = Channel.fromList(barcodeDirs).map { dir ->
+            def files = dir.toFile().listFiles()?.findAll { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }?.sort() ?: []
+            if (!files) {
+                error "Barcode directory ${dir} contains no fastq(.gz) files"
+            }
+            tuple(dir.name, files.collect { file(it.toString()) })
         }
+        ch_barcode_fastqs = CONCAT_PER_BARCODE(ch_barcode_fastq_sets).fastq
+    } else {
+        // Pooled, not yet demultiplexed -- concat everything, then dorado demux.
+        ch_fastq_files = Channel.fromPath("${ch_fastq_dir}/*.{fastq,fastq.gz}", checkIfExists: true)
+            .collect()
+
+        CONCAT_FASTQ(ch_fastq_files)
+        DORADO_DEMUX(CONCAT_FASTQ.out.fastq)
+
+        // Normalize demux tool output filenames (e.g. dorado's
+        // "SQK-NBD114-24_barcode01.fastq") down to a plain "barcode01" id, so
+        // the rest of the pipeline and the samplesheet don't care which demux
+        // tool produced the files.
+        ch_barcode_fastqs = DORADO_DEMUX.out.barcode_fastqs
+            .flatten()
+            .map { fq ->
+                def m = (fq.baseName =~ /barcode\d+/)
+                def bc_id = m.find() ? m.group() : fq.baseName
+                tuple(bc_id, fq)
+            }
+    }
 
     if (params.samplesheet) {
         ch_sample_map = Channel.fromPath(params.samplesheet, checkIfExists: true)
