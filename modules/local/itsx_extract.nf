@@ -21,16 +21,27 @@ process ITSX_EXTRACT {
     // consensus per sample), so rewriting just the first header line is
     // enough; sed is skipped harmlessly if a given region file wasn't
     // produced or came out empty.
+    //
+    // A sample that failed upstream (e.g. ~0 reads at sequencing) can reach
+    // here with a completely empty input fasta -- ITSx has nothing to
+    // search and errors out on that, which would otherwise abort the whole
+    // run. Guard against it: skip calling ITSx and write a placeholder
+    // note instead (matches the `all_files` output glob so the process
+    // still succeeds).
     """
-    ITSx -i ${fasta} -o ${meta.id}.ITSx -t ${params.itsx_taxon} \\
-        --save_regions ITS1,5.8S,ITS2 \\
-        --cpu ${task.cpus} --graphical F --preserve T
+    if [ -s ${fasta} ] && grep -q '^>' ${fasta}; then
+        ITSx -i ${fasta} -o ${meta.id}.ITSx -t ${params.itsx_taxon} \\
+            --save_regions ITS1,5.8S,ITS2 \\
+            --cpu ${task.cpus} --graphical F --preserve T
 
-    sed -i "1s/.*/>${meta.id}_ITS1/"  ${meta.id}.ITSx.ITS1.fasta 2>/dev/null || true
-    sed -i "1s/.*/>${meta.id}_5.8S/" ${meta.id}.ITSx.5_8S.fasta 2>/dev/null || true
-    sed -i "1s/.*/>${meta.id}_ITS2/"  ${meta.id}.ITSx.ITS2.fasta 2>/dev/null || true
-    sed -i "1s/.*/>${meta.id}_full/"  ${meta.id}.ITSx.full.fasta 2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_ITS1/"  ${meta.id}.ITSx.ITS1.fasta 2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_5.8S/" ${meta.id}.ITSx.5_8S.fasta 2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_ITS2/"  ${meta.id}.ITSx.ITS2.fasta 2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_full/"  ${meta.id}.ITSx.full.fasta 2>/dev/null || true
 
-    rm -f ${meta.id}.ITSx.summary.txt
+        rm -f ${meta.id}.ITSx.summary.txt
+    else
+        echo "No sequence in input fasta for ${meta.id} -- skipped ITSx (likely zero reads upstream)." > ${meta.id}.ITSx.skipped.txt
+    fi
     """
 }
