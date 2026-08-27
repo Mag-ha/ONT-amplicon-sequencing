@@ -10,8 +10,12 @@ process MEDAKA_POLISH {
     tuple val(meta), path("${meta.id}.medaka.fasta"), emit: fasta
 
     script:
+    // workflow.runName is Nextflow's built-in run identifier -- whatever
+    // -name set explicitly, or the auto-generated adjective_scientist one
+    // otherwise. This header carries through cutadapt unchanged and into
+    // ITSx's .positions.txt, so this is the one place to set it.
     """
     medaka_consensus -i ${reads} -d ${draft} -o medaka_out -m ${params.medaka_model} -t ${task.cpus}
-    sed "1s/.*/>${meta.id}_medaka/" medaka_out/consensus.fasta > ${meta.id}.medaka.fasta
+    sed "1s/.*/>${meta.id}_${workflow.runName}/" medaka_out/consensus.fasta > ${meta.id}.medaka.fasta
     """
 }

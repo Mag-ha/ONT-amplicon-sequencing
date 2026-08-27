@@ -30,5 +30,7 @@ process ITSX_EXTRACT {
     sed -i "1s/.*/>${meta.id}_5.8S/" ${meta.id}.ITSx.5_8S.fasta 2>/dev/null || true
     sed -i "1s/.*/>${meta.id}_ITS2/"  ${meta.id}.ITSx.ITS2.fasta 2>/dev/null || true
     sed -i "1s/.*/>${meta.id}_full/"  ${meta.id}.ITSx.full.fasta 2>/dev/null || true
+
+    rm -f ${meta.id}.ITSx.summary.txt
     """
 }
