@@ -6,10 +6,10 @@ process MULTIQC {
     path '*'
 
     output:
-    path "multiqc_report.html"
+    path "${workflow.runName}_multiqc_report.html"
 
     script:
     """
-    multiqc .
+    multiqc . -n "${workflow.runName}_multiqc_report.html"
     """
 }
