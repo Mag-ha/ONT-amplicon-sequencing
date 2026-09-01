@@ -76,7 +76,55 @@ def detectBarcodeDirs(fastqDir) {
     return findSampleSubdirs(fastqDir.toFile()).collect { file(it.toString()) }
 }
 
+// Minimal TOML reader for --sample_config: flat key = value pairs, [section]
+// headers used only for readability (ignored -- all keys land in one flat
+// map), '#' comments (full-line or trailing), double-quoted strings, and
+// bare integers. That's the entire subset our config schema needs; this is
+// not a general-purpose TOML parser.
+def parseToml(String path) {
+    def result = [:]
+    def f = file(path)
+    if (!f.exists()) {
+        error "--sample_config file not found: ${path}"
+    }
+    f.toFile().eachLine { rawLine ->
+        def line = rawLine.trim()
+        if (!line || line.startsWith('#') || line.startsWith('[')) {
+            return
+        }
+        def parts = line.split('=', 2)
+        if (parts.size() != 2) {
+            return
+        }
+        def key = parts[0].trim()
+        def rawValue = parts[1].trim().replaceAll(/\s+#.*$/, '')
+        def value
+        if (rawValue ==~ /^".*"$/) {
+            value = rawValue[1..-2]
+        } else if (rawValue ==~ /^-?\d+$/) {
+            value = rawValue as Integer
+        } else {
+            value = rawValue
+        }
+        result[key] = value
+    }
+    return result
+}
+
 workflow {
+
+    // ---- Optional TOML config: overrides the relevant params if given ----
+    if (params.sample_config) {
+        def cfg = parseToml(params.sample_config)
+        if (cfg.length_min)  params.amplicon_min    = cfg.length_min
+        if (cfg.length_max)  params.amplicon_max    = cfg.length_max
+        if (cfg.fwd_name)    params.primer_fwd_name = cfg.fwd_name
+        if (cfg.fwd_seq)     params.primer_fwd_seq  = cfg.fwd_seq
+        if (cfg.rev_name)    params.primer_rev_name = cfg.rev_name
+        if (cfg.rev_seq)     params.primer_rev_seq  = cfg.rev_seq
+        if (cfg.kit)         params.barcode_kit     = cfg.kit
+        if (cfg.region_type) params.region_type     = cfg.region_type
+    }
 
     if (!params.input_dir) {
         error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/, or a parent folder containing it)"
@@ -182,9 +230,15 @@ workflow {
 
     ch_medaka_out = MEDAKA_POLISH(ch_racon2).fasta   // tuple(meta, fasta)
 
-    // ---- 8. Primer trim -> ITSx -------------------------------------------
+    // ---- 8. Primer trim -> ITSx (ITS amplicons only) ----------------------
+    // For a non-ITS amplicon region, the primer-trimmed, medaka-polished
+    // consensus in 07_primer_trim/ (header already includes the sample id,
+    // set in medaka_polish.nf) is the final per-sample output; ITSx is
+    // skipped entirely rather than run and discarded.
     CUTADAPT_TRIM(ch_medaka_out)
-    ITSX_EXTRACT(CUTADAPT_TRIM.out.fasta)
+    if (params.region_type.toString().toUpperCase() == 'ITS') {
+        ITSX_EXTRACT(CUTADAPT_TRIM.out.fasta)
+    }
 
     // ---- 9. Aggregate report ------------------------------------------------
     ch_multiqc_files = NANOPLOT.out.report

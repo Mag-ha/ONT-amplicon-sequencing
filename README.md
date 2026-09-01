@@ -106,6 +106,24 @@ file I/O.
 
 ## Optional parameters (see `nextflow.config` for full list + defaults)
 
+- `--sample_config` — a `.toml` file bundling the amplicon-specific settings
+  below (contig length window, primers, amplicon region type, barcoding
+  kit) in one place, instead of passing each as a separate CLI flag. See
+  `assets/sample_config.example.toml`. Applied at the very start of the
+  workflow: any key it includes overrides `nextflow.config`'s default for
+  that setting, and takes priority even over the equivalent `--flag` if you
+  also happen to pass both — so if you want a one-off CLI override to
+  stick for a given run, leave that key out of the TOML file rather than
+  passing both.
+  ```bash
+  nextflow run main.nf --sample_config my_amplicon.toml --input_dir ... --medaka_model ...
+  ```
+- `--region_type` — `ITS` (default, case-insensitive) runs ITSx as the
+  final step, extracting ITS1/5.8S/ITS2/full into `08_itsx/`. Any other
+  value (e.g. `other`, `16S`, `COI`) skips ITSx entirely — the
+  primer-trimmed, medaka-polished consensus in `07_primer_trim/` (its fasta
+  header already carries the sample id and run name, set in
+  `medaka_polish.nf`) becomes the final per-sample output instead.
 - `--samplesheet` — CSV with header `barcode,sample_id` to rename a
   barcode/subfolder id to a real sample name. The `barcode` column must
   match exactly whatever id the pipeline actually used for that sample —

@@ -1,0 +1,29 @@
+# Example --sample_config file for ONT-ITS-amplicon-sequencing.
+# Pass with: nextflow run main.nf --sample_config path/to/this_file.toml ...
+#
+# Every key here is optional -- anything left out keeps nextflow.config's
+# default. Section headers ([amplicon], [primers], [barcoding]) are for
+# readability only; they aren't required and don't nest the keys.
+
+[amplicon]
+# Expected contig/amplicon length window (bp). Used to filter reads before
+# assembly -- set these to bracket your actual amplicon size.
+length_min = 1000
+length_max = 2000
+
+# "ITS" (case-insensitive) runs ITSx as the final step, extracting
+# ITS1/5.8S/ITS2/full into 08_itsx/. Any other value (e.g. "other", "16S",
+# "COI") skips ITSx entirely -- the primer-trimmed, medaka-polished
+# consensus in 07_primer_trim/ becomes the final per-sample output instead.
+region_type = "ITS"
+
+[primers]
+# 5' -> 3', as supplied by whoever designed/ordered them.
+fwd_name = "V9G_ONT_F"
+fwd_seq  = "TTAAGTCCCTGCCCTTTGTA"
+rev_name = "LR5_ONT_R"
+rev_seq  = "TCCTGAGGGAAACTTCG"
+
+[barcoding]
+# Full ONT kit name, as passed to `dorado demux --kit-name`.
+kit = "SQK-NBD114-24"
