@@ -104,51 +104,101 @@ file I/O.
   list valid names with `medaka tools list_models`. Example:
   `r1041_e82_400bps_sup_v5.0.0`.
 
-## Optional parameters (see `nextflow.config` for full list + defaults)
+## Configuration file (`--sample_config`)
 
-- `--sample_config` — a `.toml` file bundling the amplicon-specific settings
-  below (contig length window, primers, amplicon region type, barcoding
-  kit) in one place, instead of passing each as a separate CLI flag. See
-  `assets/sample_config.example.toml`. Applied at the very start of the
-  workflow: any key it includes overrides `nextflow.config`'s default for
-  that setting, and takes priority even over the equivalent `--flag` if you
-  also happen to pass both — so if you want a one-off CLI override to
-  stick for a given run, leave that key out of the TOML file rather than
-  passing both.
-  ```bash
-  nextflow run main.nf --sample_config my_amplicon.toml --input_dir ... --medaka_model ...
-  ```
-- `--region_type` — `ITS` (default, case-insensitive) runs ITSx as the
-  final step, extracting ITS1/5.8S/ITS2/full into `08_itsx/`. Any other
-  value (e.g. `other`, `16S`, `COI`) skips ITSx entirely — the
-  primer-trimmed, medaka-polished consensus in `07_primer_trim/` (its fasta
-  header already carries the sample id and run name, set in
-  `medaka_polish.nf`) becomes the final per-sample output instead.
-- `--samplesheet` — CSV with header `barcode,sample_id` to rename a
-  barcode/subfolder id to a real sample name. The `barcode` column must
-  match exactly whatever id the pipeline actually used for that sample —
-  the subfolder's own name if `fastq_pass` was already split per-sample, or
-  the `barcodeNN`-style id Dorado assigns if it had to run demux itself.
-  Check `results/<stage>/` output folder names, or the pipeline's log, if
-  unsure what a given sample's id came out as. Unlisted ids keep their
-  original name.
-  ```csv
-  barcode,sample_id
-  barcode01,SampleA
-  barcode02,SampleB
-  ```
-- `--amplicon_min` / `--amplicon_max` — expected amplicon size (default
-  1000/2000, matching the V9G/LR5 primers).
-- `--min_reads_for_assembly` — read count below which a sample skips
-  miniasm and goes straight to spoa (default 20).
-- `--downsample_reads` — cap on reads fed into assembly/consensus per
-  sample (default 300).
-- `--itsx_taxon` — ITSx `-t` profile (default `fungi`).
+The settings that actually change per amplicon/project — contig length
+window, primers, amplicon region type, barcoding kit — can be bundled into
+one `.toml` file instead of passing each as a separate CLI flag. A template
+matching this pipeline's current working setup lives at
+`assets/sample_config.example.toml`:
+
+```toml
+[amplicon]
+length_min = 1000
+length_max = 2000
+region_type = "ITS"
+
+[primers]
+fwd_name = "V9G_ONT_F"
+fwd_seq  = "TTAAGTCCCTGCCCTTTGTA"
+rev_name = "LR5_ONT_R"
+rev_seq  = "TCCTGAGGGAAACTTCG"
+
+[barcoding]
+kit = "SQK-NBD114-24"
+```
+
+Copy it, rename it per project (e.g. `my_16S_run.toml`), edit the values,
+and pass it in:
+```bash
+nextflow run main.nf --sample_config my_16S_run.toml --input_dir ... --medaka_model ...
+```
+
+How it works:
+- Every key is optional — anything left out keeps `nextflow.config`'s
+  default (see the parameter table below).
+- `[section]` headers (`[amplicon]`, `[primers]`, `[barcoding]`) are for
+  readability only; the parser is a small hand-rolled one built for this
+  exact flat schema (double-quoted strings, bare integers, `#` comments),
+  not a general-purpose TOML implementation — it won't handle nested
+  tables, arrays, or multi-line strings.
+- Applied at the very start of the workflow, so a key in the file
+  overrides `nextflow.config`'s default **and** takes priority over the
+  equivalent `--flag` if you happen to pass both — leave a key out of the
+  file if you want a one-off CLI override to stick for that run instead.
+- TOML key → pipeline parameter mapping:
+
+  | TOML key                | Pipeline parameter    |
+  |--------------------------|------------------------|
+  | `length_min`              | `--amplicon_min`        |
+  | `length_max`              | `--amplicon_max`        |
+  | `region_type`              | `--region_type`          |
+  | `fwd_name`                | `--primer_fwd_name`      |
+  | `fwd_seq`                  | `--primer_fwd_seq`        |
+  | `rev_name`                | `--primer_rev_name`      |
+  | `rev_seq`                  | `--primer_rev_seq`        |
+  | `kit`                      | `--barcode_kit`           |
+
+## Parameters (see `nextflow.config` for the source of truth)
+
+| Parameter | Default | Set via TOML? | Description |
+|---|---|---|---|
+| `--input_dir` | *(required)* | no | See "Required parameters" above. |
+| `--medaka_model` | *(required)* | no | See "Required parameters" above. |
+| `--outdir` | `results` | no | Where published outputs land. |
+| `--sample_config` | `null` | — | Path to a `.toml` file, see above. |
+| `--region_type` | `ITS` | yes (`region_type`) | `ITS` runs ITSx as the final step; anything else skips it and uses the primer-trimmed, medaka-polished consensus in `07_primer_trim/` as the final output. |
+| `--samplesheet` | `null` | no | CSV (`barcode,sample_id` header) renaming a barcode/subfolder id to a real sample name; see example below. |
+| `--barcode_kit` | `SQK-NBD114-24` | yes (`kit`) | Full ONT kit name passed to `dorado demux --kit-name`, used only when `fastq_pass` isn't already split per-sample. |
+| `--dorado_path` | `dorado` | no | Path to the Dorado binary if not on `PATH`. |
+| `--primer_fwd_name` | `V9G_ONT_F` | yes (`fwd_name`) | Label only, doesn't affect trimming. |
+| `--primer_fwd_seq` | `TTAAGTCCCTGCCCTTTGTA` | yes (`fwd_seq`) | Forward primer sequence, 5'→3'. |
+| `--primer_rev_name` | `LR5_ONT_R` | yes (`rev_name`) | Label only, doesn't affect trimming. |
+| `--primer_rev_seq` | `TCCTGAGGGAAACTTCG` | yes (`rev_seq`) | Reverse primer sequence, 5'→3' (its reverse-complement is what's searched for at the 3' end). |
+| `--cutadapt_max_error_rate` | `0.15` | no | Max error rate cutadapt tolerates when matching a primer. |
+| `--amplicon_min` / `--amplicon_max` | `1000` / `2000` | yes (`length_min`/`length_max`) | Expected amplicon size window, used by chopper for length filtering. |
+| `--length_pad` | `100` | no | bp added on each side of the amplicon window before filtering, to tolerate residual adapter/barcode ahead of primer trim. |
+| `--min_quality` | `10` | no | Minimum mean read quality (chopper `-q`). |
+| `--min_reads_for_assembly` | `20` | no | Below this read count, a sample skips miniasm and goes straight to spoa. |
+| `--downsample_reads` | `300` | no | Cap on reads fed into assembly/consensus per sample. |
+| `--itsx_taxon` | `fungi` | no | ITSx `-t` profile; only relevant when `--region_type` is `ITS`. |
+| `--threads` | `4` | no | CPUs per process (also the `process.cpus` default in `nextflow.config`). |
 
 Racon polishing is fixed at 2 rounds (not configurable) — Nextflow's
 strict syntax forbids calling a process from inside a Groovy loop/closure,
 so the rounds are unrolled as explicit calls in `main.nf` rather than
 looped over a parameter.
+
+`--samplesheet` example — the `barcode` column must match exactly whatever
+id the pipeline actually used for that sample (the subfolder's own name if
+`fastq_pass` was already split per-sample, or the `barcodeNN`-style id
+Dorado assigns if it had to run demux itself; check `results/<stage>/`
+output folder names if unsure). Unlisted ids keep their original name.
+```csv
+barcode,sample_id
+barcode01,SampleA
+barcode02,SampleB
+```
 
 ## Running
 
@@ -180,7 +230,11 @@ nextflow run main.nf \
 ```
 
 Results land in `results/` (override with `--outdir`), organized by
-pipeline stage; final ITS FASTAs are under `results/08_itsx/<sample>/`.
+pipeline stage. Final output location depends on `--region_type`: with the
+default `ITS`, final ITS1/5.8S/ITS2/full FASTAs are under
+`results/08_itsx/<sample>/`; for any other region type, `08_itsx/` is
+skipped and the primer-trimmed, medaka-polished consensus under
+`results/07_primer_trim/<sample>/` is the final output instead.
 
 ## Notes / things to verify before trusting results on real data
 
