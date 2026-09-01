@@ -1,11 +1,16 @@
 # ONT-ITS-amplicon-sequencing
 
-Nextflow (DSL2) pipeline for Oxford Nanopore ITS amplicon sequencing: takes
-pooled, non-demultiplexed fastq from a MinKNOW run and produces per-sample
-ITS1 / 5.8S / ITS2 / full-ITS FASTA files.
+Nextflow (DSL2) pipeline for Oxford Nanopore amplicon sequencing: takes
+pooled, non-demultiplexed fastq from a MinKNOW run and produces, per
+sample, either ITS1 / 5.8S / ITS2 / full-ITS FASTA files (default) or a
+single primer-trimmed consensus FASTA for other amplicon regions.
 
-Target amplicon: `V9G_ONT_F` / `LR5_ONT_R` primers (partial SSU – ITS1 –
-5.8S – ITS2 – partial LSU, ~1000-2000 bp). Barcoding kit: `SQK-NBD114-24`.
+Built and tested around `V9G_ONT_F` / `LR5_ONT_R` primers (partial SSU –
+ITS1 – 5.8S – ITS2 – partial LSU, ~1000-2000 bp) with the `SQK-NBD114-24`
+barcoding kit — but these, the contig length window, and whether ITSx runs
+at all are just the shipped defaults, not fixed to this amplicon. All of
+it is configurable per run via `--sample_config` (see below) or individual
+CLI flags.
 
 ## Pipeline
 
