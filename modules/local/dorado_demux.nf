@@ -13,12 +13,17 @@ process DORADO_DEMUX {
     path "demux_out/*unclassified*.fastq", emit: unclassified, optional: true
 
     script:
+    // --threads, like the other flags here, is worth confirming against your
+    // installed Dorado version (`dorado demux --help`) -- this fallback path
+    // only runs when fastq_pass isn't already split per sample, so it sees
+    // far less real-world use than the rest of the pipeline.
     """
     mkdir -p demux_out
     ${params.dorado_path} demux \\
         --kit-name ${params.barcode_kit} \\
         --output-dir demux_out \\
         --emit-fastq \\
+        --threads ${task.cpus} \\
         ${pooled_fastq}
     """
 }

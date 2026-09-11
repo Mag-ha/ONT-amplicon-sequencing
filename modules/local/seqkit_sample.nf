@@ -10,11 +10,11 @@ process SEQKIT_SAMPLE {
 
     script:
     """
-    N_TOTAL=\$(seqkit stats -T ${fastq} | tail -n1 | cut -f4)
+    N_TOTAL=\$(seqkit stats -j ${task.cpus} -T ${fastq} | tail -n1 | cut -f4)
     if [ "\${N_TOTAL}" -le "${params.downsample_reads}" ]; then
         cp ${fastq} ${meta.id}.subsample.fastq.gz
     else
-        seqkit sample -2 -n ${params.downsample_reads} -s 42 ${fastq} -o ${meta.id}.subsample.fastq.gz
+        seqkit sample -j ${task.cpus} -2 -n ${params.downsample_reads} -s 42 ${fastq} -o ${meta.id}.subsample.fastq.gz
     fi
     """
 }

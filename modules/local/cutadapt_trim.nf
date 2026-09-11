@@ -34,6 +34,7 @@ process CUTADAPT_TRIM {
         --revcomp \\
         -e ${params.cutadapt_max_error_rate} \\
         -O 3 \\
+        -j ${task.cpus} \\
         --discard-untrimmed \\
         -o ${meta.id}.trimmed.fasta \\
         ${fasta} > ${meta.id}.cutadapt.log

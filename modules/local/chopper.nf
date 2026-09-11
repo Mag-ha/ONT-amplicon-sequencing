@@ -13,6 +13,6 @@ process CHOPPER_FILTER {
     def minlen = params.amplicon_min - params.length_pad
     def maxlen = params.amplicon_max + params.length_pad
     """
-    zcat -f ${fastq} | chopper -q ${params.min_quality} -l ${minlen} --maxlength ${maxlen} | gzip > ${meta.id}.filtered.fastq.gz
+    zcat -f ${fastq} | chopper --threads ${task.cpus} -q ${params.min_quality} -l ${minlen} --maxlength ${maxlen} | gzip > ${meta.id}.filtered.fastq.gz
     """
 }

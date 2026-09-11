@@ -10,6 +10,6 @@ process COUNT_READS {
 
     script:
     """
-    export N_READS=\$(seqkit stats -T ${fastq} | tail -n1 | cut -f4)
+    export N_READS=\$(seqkit stats -j ${task.cpus} -T ${fastq} | tail -n1 | cut -f4)
     """
 }
