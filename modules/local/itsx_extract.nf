@@ -15,12 +15,16 @@ process ITSX_EXTRACT {
 
     script:
     // --save_regions explicitly requests ITS1, 5.8S and ITS2 as separate
-    // fasta files; ITSx additionally always writes a *.full.fasta with the
-    // concatenated ITS1-5.8S-ITS2 region for sequences where both ITS1 and
-    // ITS2 were detected. Each output file holds at most one sequence (one
+    // fasta files. Each output file holds at most one sequence (one
     // consensus per sample), so rewriting just the first header line is
     // enough; sed is skipped harmlessly if a given region file wasn't
     // produced or came out empty.
+    //
+    // "full" is deliberately NOT ITSx's own *.full.fasta (which is only the
+    // ITS1-5.8S-ITS2 concatenation, dropping the flanking SSU/LSU) -- it's
+    // overwritten with the complete primer-trimmed input instead, which
+    // already spans partial SSU through partial LSU per the amplicon's
+    // primer design.
     //
     // A sample that failed upstream (e.g. ~0 reads at sequencing) can reach
     // here with a completely empty input fasta -- ITSx has nothing to
@@ -37,7 +41,9 @@ process ITSX_EXTRACT {
         sed -i "1s/.*/>${meta.id}_ITS1/"  ${meta.id}.ITSx.ITS1.fasta 2>/dev/null || true
         sed -i "1s/.*/>${meta.id}_5.8S/" ${meta.id}.ITSx.5_8S.fasta 2>/dev/null || true
         sed -i "1s/.*/>${meta.id}_ITS2/"  ${meta.id}.ITSx.ITS2.fasta 2>/dev/null || true
-        sed -i "1s/.*/>${meta.id}_full/"  ${meta.id}.ITSx.full.fasta 2>/dev/null || true
+
+        cp ${fasta} ${meta.id}.ITSx.full.fasta
+        sed -i "1s/.*/>${meta.id}_full/" ${meta.id}.ITSx.full.fasta
 
         rm -f ${meta.id}.ITSx.summary.txt
     else
