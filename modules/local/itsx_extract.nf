@@ -57,6 +57,18 @@ process ITSX_EXTRACT {
 
         sed "1s/.*/>${meta.id}_SSU-LSU/" ${fasta} > ${meta.id}.ITSx.SSU-LSU.fasta
 
+        # fullITS and SSU-LSU aren't native ITSx regions, so its own
+        # positions.txt has no entry for them -- append their lengths as
+        # extra lines rather than editing ITSx's own column format.
+        if [ -s ${meta.id}.ITSx.fullITS.fasta ]; then
+            FULLITS_LEN=\$(tail -n +2 ${meta.id}.ITSx.fullITS.fasta | tr -d '\\n' | wc -c)
+            echo -e "${meta.id}_fullITS\\tlength=\${FULLITS_LEN}" >> ${meta.id}.ITSx.positions.txt
+        fi
+        if [ -s ${meta.id}.ITSx.SSU-LSU.fasta ]; then
+            SSULSU_LEN=\$(tail -n +2 ${meta.id}.ITSx.SSU-LSU.fasta | tr -d '\\n' | wc -c)
+            echo -e "${meta.id}_SSU-LSU\\tlength=\${SSULSU_LEN}" >> ${meta.id}.ITSx.positions.txt
+        fi
+
         rm -f ${meta.id}.ITSx.summary.txt
     else
         echo "No sequence in input fasta for ${meta.id} -- skipped ITSx (likely zero reads upstream)." > ${meta.id}.ITSx.skipped.txt
