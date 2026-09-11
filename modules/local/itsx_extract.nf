@@ -27,10 +27,15 @@ process ITSX_EXTRACT {
     // Two combined outputs on top of the individual segments:
     //   - fullITS  : ITSx's own native *.full.fasta (ITS1-5.8S-ITS2 only),
     //                just relabeled/renamed for clarity.
-    //   - SSU-LSU  : the complete primer-trimmed input, unmodified --
-    //                already spans partial SSU through partial LSU per the
-    //                amplicon's primer design, so this is a straight copy
-    //                rather than anything ITSx itself produces.
+    //   - SSU-LSU  : the complete primer-trimmed input, already spanning
+    //                partial SSU through partial LSU per the amplicon's
+    //                primer design -- but ITSx reverse-complements its own
+    //                extracted regions whenever a sequence matches its
+    //                reference profiles on the opposite strand, so a plain
+    //                copy of the input could end up oriented opposite to
+    //                the individual region files / fullITS. Checked below
+    //                against an anchor from one of ITSx's own outputs and
+    //                reverse-complemented to match if needed.
     //
     // A sample that failed upstream (e.g. ~0 reads at sequencing) can reach
     // here with a completely empty input fasta -- ITSx has nothing to
@@ -55,7 +60,32 @@ process ITSX_EXTRACT {
         fi
         rm -f ${meta.id}.ITSx.full.fasta
 
-        sed "1s/.*/>${meta.id}_SSU-LSU/" ${fasta} > ${meta.id}.ITSx.SSU-LSU.fasta
+        # Orient SSU-LSU to match ITSx's own output orientation: find an
+        # anchor sequence from whichever ITS sub-region ITSx detected, and
+        # check whether it (or its reverse complement) appears in the raw
+        # input. Only reverse-complement when the RC match is what's found;
+        # if neither matches (region too short/ambiguous) or no region was
+        # detected at all, fall back to the input's own orientation as-is.
+        ANCHOR_SRC=""
+        for cand in ${meta.id}.ITSx.ITS1.fasta ${meta.id}.ITSx.5_8S.fasta ${meta.id}.ITSx.ITS2.fasta; do
+            if [ -s "\$cand" ]; then
+                ANCHOR_SRC="\$cand"
+                break
+            fi
+        done
+
+        RAW_SEQ=\$(tail -n +2 ${fasta} | tr -d '\\n')
+        FINAL_SEQ="\$RAW_SEQ"
+        if [ -n "\$ANCHOR_SRC" ]; then
+            ANCHOR=\$(tail -n +2 "\$ANCHOR_SRC" | tr -d '\\n' | cut -c1-30)
+            ANCHOR_RC=\$(echo "\$ANCHOR" | rev | tr ACGTacgt TGCAtgca)
+            if echo "\$RAW_SEQ" | grep -qF "\$ANCHOR"; then
+                FINAL_SEQ="\$RAW_SEQ"
+            elif echo "\$RAW_SEQ" | grep -qF "\$ANCHOR_RC"; then
+                FINAL_SEQ=\$(echo "\$RAW_SEQ" | rev | tr ACGTacgt TGCAtgca)
+            fi
+        fi
+        printf ">${meta.id}_SSU-LSU\\n%s\\n" "\$FINAL_SEQ" > ${meta.id}.ITSx.SSU-LSU.fasta
 
         # fullITS and SSU-LSU aren't native ITSx regions, so its own
         # positions.txt has no entry for them -- append their lengths as
