@@ -7,24 +7,30 @@ process ITSX_EXTRACT {
     tuple val(meta), path(fasta)
 
     output:
-    path "${meta.id}.ITSx.ITS1.fasta",   emit: its1,     optional: true
-    path "${meta.id}.ITSx.5_8S.fasta",   emit: its5_8s,  optional: true
-    path "${meta.id}.ITSx.ITS2.fasta",   emit: its2,     optional: true
-    path "${meta.id}.ITSx.full.fasta",   emit: full_its, optional: true
-    path "${meta.id}.ITSx.*",            emit: all_files
+    path "${meta.id}.ITSx.SSU.fasta",       emit: ssu,      optional: true
+    path "${meta.id}.ITSx.ITS1.fasta",      emit: its1,     optional: true
+    path "${meta.id}.ITSx.5_8S.fasta",      emit: its5_8s,  optional: true
+    path "${meta.id}.ITSx.ITS2.fasta",      emit: its2,     optional: true
+    path "${meta.id}.ITSx.LSU.fasta",       emit: lsu,      optional: true
+    path "${meta.id}.ITSx.fullITS.fasta",   emit: full_its, optional: true
+    path "${meta.id}.ITSx.SSU-LSU.fasta",   emit: ssu_lsu,  optional: true
+    path "${meta.id}.ITSx.*",               emit: all_files
 
     script:
-    // --save_regions explicitly requests ITS1, 5.8S and ITS2 as separate
-    // fasta files. Each output file holds at most one sequence (one
-    // consensus per sample), so rewriting just the first header line is
-    // enough; sed is skipped harmlessly if a given region file wasn't
-    // produced or came out empty.
+    // --save_regions now also requests SSU and LSU, so every detected
+    // segment (SSU, ITS1, 5.8S, ITS2, LSU) is saved as its own file, not
+    // just the three ITS sub-regions. Each output file holds at most one
+    // sequence (one consensus per sample), so rewriting just the first
+    // header line is enough; sed is skipped harmlessly if a given region
+    // file wasn't produced or came out empty.
     //
-    // "full" is deliberately NOT ITSx's own *.full.fasta (which is only the
-    // ITS1-5.8S-ITS2 concatenation, dropping the flanking SSU/LSU) -- it's
-    // overwritten with the complete primer-trimmed input instead, which
-    // already spans partial SSU through partial LSU per the amplicon's
-    // primer design.
+    // Two combined outputs on top of the individual segments:
+    //   - fullITS  : ITSx's own native *.full.fasta (ITS1-5.8S-ITS2 only),
+    //                just relabeled/renamed for clarity.
+    //   - SSU-LSU  : the complete primer-trimmed input, unmodified --
+    //                already spans partial SSU through partial LSU per the
+    //                amplicon's primer design, so this is a straight copy
+    //                rather than anything ITSx itself produces.
     //
     // A sample that failed upstream (e.g. ~0 reads at sequencing) can reach
     // here with a completely empty input fasta -- ITSx has nothing to
@@ -35,15 +41,21 @@ process ITSX_EXTRACT {
     """
     if [ -s ${fasta} ] && grep -q '^>' ${fasta}; then
         ITSx -i ${fasta} -o ${meta.id}.ITSx -t ${params.itsx_taxon} \\
-            --save_regions ITS1,5.8S,ITS2 \\
+            --save_regions SSU,ITS1,5.8S,ITS2,LSU \\
             --cpu ${task.cpus} --graphical F --preserve T
 
-        sed -i "1s/.*/>${meta.id}_ITS1/"  ${meta.id}.ITSx.ITS1.fasta 2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_SSU/"  ${meta.id}.ITSx.SSU.fasta  2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_ITS1/" ${meta.id}.ITSx.ITS1.fasta 2>/dev/null || true
         sed -i "1s/.*/>${meta.id}_5.8S/" ${meta.id}.ITSx.5_8S.fasta 2>/dev/null || true
-        sed -i "1s/.*/>${meta.id}_ITS2/"  ${meta.id}.ITSx.ITS2.fasta 2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_ITS2/" ${meta.id}.ITSx.ITS2.fasta 2>/dev/null || true
+        sed -i "1s/.*/>${meta.id}_LSU/"  ${meta.id}.ITSx.LSU.fasta  2>/dev/null || true
 
-        cp ${fasta} ${meta.id}.ITSx.full.fasta
-        sed -i "1s/.*/>${meta.id}_full/" ${meta.id}.ITSx.full.fasta
+        if [ -s ${meta.id}.ITSx.full.fasta ]; then
+            sed "1s/.*/>${meta.id}_fullITS/" ${meta.id}.ITSx.full.fasta > ${meta.id}.ITSx.fullITS.fasta
+        fi
+        rm -f ${meta.id}.ITSx.full.fasta
+
+        sed "1s/.*/>${meta.id}_SSU-LSU/" ${fasta} > ${meta.id}.ITSx.SSU-LSU.fasta
 
         rm -f ${meta.id}.ITSx.summary.txt
     else

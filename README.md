@@ -2,8 +2,10 @@
 
 Nextflow (DSL2) pipeline for Oxford Nanopore amplicon sequencing: takes
 pooled, non-demultiplexed fastq from a MinKNOW run and produces, per
-sample, either ITS1 / 5.8S / ITS2 / full-ITS FASTA files (default) or a
-single primer-trimmed consensus FASTA for other amplicon regions.
+sample, either individual SSU/ITS1/5.8S/ITS2/LSU FASTA files plus two
+combined ones -- fullITS (ITS1-5.8S-ITS2) and SSU-LSU (the whole amplicon)
+-- (default), or a single primer-trimmed consensus FASTA for other
+amplicon regions.
 
 Built and tested around `V9G_ONT_F` / `LR5_ONT_R` primers (partial SSU –
 ITS1 – 5.8S – ITS2 – partial LSU, ~1000-2000 bp) with the `SQK-NBD114-24`
@@ -32,7 +34,7 @@ fastq_pass/
   -> racon x2 (minimap2 remap each round, on full filtered reads)
   -> medaka (model must match your basecaller, see below)
   -> cutadapt (linked primer trim, both orientations)
-  -> ITSx -> ITS1.fasta / 5_8S.fasta / ITS2.fasta / full.fasta
+  -> ITSx -> SSU / ITS1 / 5.8S / ITS2 / LSU (individually) + fullITS (ITS1-5.8S-ITS2) + SSU-LSU (whole amplicon)
   -> MultiQC (aggregate NanoPlot + cutadapt reports)
 ```
 
@@ -236,9 +238,10 @@ nextflow run main.nf \
 
 Results land in `results/` (override with `--outdir`), organized by
 pipeline stage. Final output location depends on `--region_type`: with the
-default `ITS`, final ITS1/5.8S/ITS2/full FASTAs are under
-`results/08_itsx/<sample>/`; for any other region type, `08_itsx/` is
-skipped and the primer-trimmed, medaka-polished consensus under
+default `ITS`, individual SSU/ITS1/5.8S/ITS2/LSU FASTAs plus the combined
+fullITS and SSU-LSU FASTAs are under `results/08_itsx/<sample>/`; for any
+other region type, `08_itsx/` is skipped and the primer-trimmed,
+medaka-polished consensus under
 `results/07_primer_trim/<sample>/` is the final output instead.
 
 ## Notes / things to verify before trusting results on real data
