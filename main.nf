@@ -187,18 +187,36 @@ workflow {
     // ---- 3. Adapter trim + length/quality filter -------------------------
     PORECHOP_ABI(ch_input)
     CHOPPER_FILTER(PORECHOP_ABI.out.fastq)
-    ch_filtered = CHOPPER_FILTER.out.fastq   // tuple(meta, fastq) -- full filtered reads, kept for polishing
 
-    // ---- 4. Depth-based routing: low depth -> spoa directly --------------
-    ch_split_by_depth = COUNT_READS(ch_filtered).counted.branch {
-        low:  it[2].toInteger() < params.min_reads_for_assembly
-        high: true
+    // ---- 4. Primer trim + orient the READS --------------------------------
+    // Must happen before consensus building, not after. Nanopore reads come
+    // off in both orientations (~50/50) and spoa's partial order alignment
+    // assumes a single orientation -- a mixed-strand pileup produces a
+    // chimeric consensus (longer than any input read, with unrecognizable
+    // ends). cutadapt --revcomp writes every read out forward-primer-first,
+    // which is what makes the consensus step work at all.
+    CUTADAPT_TRIM(CHOPPER_FILTER.out.fastq)
+    ch_trimmed = CUTADAPT_TRIM.out.fastq   // tuple(meta, fastq) -- oriented, primer-free, kept for polishing
+
+    // ---- 5. Depth-based routing: low depth -> spoa directly ---------------
+    ch_by_depth = COUNT_READS(ch_trimmed).counted.branch {
+        empty: it[2].toInteger() == 0
+        low:   it[2].toInteger() < params.min_reads_for_assembly
+        high:  true
     }
 
-    ch_spoa_input_direct = ch_split_by_depth.low.map { meta, fastq, n -> tuple(meta, fastq) }
-    ch_high_depth         = ch_split_by_depth.high.map { meta, fastq, n -> tuple(meta, fastq) }
+    // Primer trimming discards reads whose orientation couldn't be
+    // established, so a sample can legitimately come out of it with nothing
+    // left. Drop those with a warning rather than feeding empty files into
+    // spoa/racon/medaka.
+    ch_by_depth.empty.view { meta, fastq, n ->
+        "WARNING: ${meta.id} has no reads left after primer trimming -- dropped."
+    }
 
-    // ---- 5a. High depth: downsample -> miniasm ---------------------------
+    ch_spoa_input_direct = ch_by_depth.low.map { meta, fastq, n -> tuple(meta, fastq) }
+    ch_high_depth        = ch_by_depth.high.map { meta, fastq, n -> tuple(meta, fastq) }
+
+    // ---- 6a. High depth: downsample -> miniasm ----------------------------
     ch_miniasm_input = SEQKIT_SAMPLE_MINIASM(ch_high_depth).fastq
     ch_miniasm_split  = MINIASM_ASSEMBLE(ch_miniasm_input).result.branch {
         failed: it[2].toInteger() == 0
@@ -207,37 +225,35 @@ workflow {
     ch_miniasm_ok = ch_miniasm_split.ok.map { meta, fasta, n -> tuple(meta, fasta) }
 
     // Samples where miniasm produced zero contigs fall back to spoa, using
-    // their full filtered reads (not the miniasm-only downsample).
-    ch_spoa_input_fallback = ch_filtered
+    // their full trimmed reads (not the miniasm-only downsample).
+    ch_spoa_input_fallback = ch_trimmed
         .join(ch_miniasm_split.failed.map { meta, fasta, n -> tuple(meta, true) })
         .map { meta, fastq, flag -> tuple(meta, fastq) }
 
-    // ---- 5b. spoa branch: direct low-depth + miniasm failures -------------
+    // ---- 6b. spoa branch: direct low-depth + miniasm failures -------------
     ch_spoa_input   = ch_spoa_input_direct.mix(ch_spoa_input_fallback)
     ch_spoa_sampled = SEQKIT_SAMPLE_SPOA(ch_spoa_input).fastq
     ch_spoa_out     = SPOA_CONSENSUS(ch_spoa_sampled).fasta
 
-    // ---- 6. Unified draft consensus, one per sample -----------------------
+    // ---- 7. Unified draft consensus, one per sample -----------------------
     ch_draft = ch_miniasm_ok.mix(ch_spoa_out)
 
-    // ---- 7. Polish: 2 rounds of racon (on full filtered reads) -> medaka --
+    // Polish: 2 rounds of racon (on the full trimmed reads) -> medaka.
     // Process calls can't happen inside a Groovy closure (e.g. `.each`) under
-    // Nextflow's strict syntax, so the racon rounds are unrolled explicitly
-    // rather than looped over params.racon_rounds.
-    ch_to_polish = ch_draft.join(ch_filtered)                     // tuple(meta, draft, reads)
-    ch_racon1    = RACON_POLISH_1(ch_to_polish, 1).fasta.join(ch_filtered)  // tuple(meta, fasta, reads)
-    ch_racon2    = RACON_POLISH_2(ch_racon1, 2).fasta.join(ch_filtered)     // tuple(meta, fasta, reads)
+    // Nextflow's strict syntax, so the racon rounds are unrolled explicitly.
+    ch_to_polish = ch_draft.join(ch_trimmed)                     // tuple(meta, draft, reads)
+    ch_racon1    = RACON_POLISH_1(ch_to_polish, 1).fasta.join(ch_trimmed)  // tuple(meta, fasta, reads)
+    ch_racon2    = RACON_POLISH_2(ch_racon1, 2).fasta.join(ch_trimmed)     // tuple(meta, fasta, reads)
 
     ch_medaka_out = MEDAKA_POLISH(ch_racon2).fasta   // tuple(meta, fasta)
 
-    // ---- 8. Primer trim -> ITSx (ITS amplicons only) ----------------------
-    // For a non-ITS amplicon region, the primer-trimmed, medaka-polished
-    // consensus in 07_primer_trim/ (header already includes the sample id,
-    // set in medaka_polish.nf) is the final per-sample output; ITSx is
-    // skipped entirely rather than run and discarded.
-    CUTADAPT_TRIM(ch_medaka_out)
+    // ---- 8. ITSx (ITS amplicons only) -------------------------------------
+    // The medaka consensus is already primer-free and correctly oriented, so
+    // it goes straight to ITSx. For a non-ITS amplicon region it is itself
+    // the final per-sample output (in 07_medaka/, header carrying the sample
+    // id and run name) and ITSx is skipped entirely.
     if (params.region_type.toString().toUpperCase() == 'ITS') {
-        ITSX_EXTRACT(CUTADAPT_TRIM.out.fasta)
+        ITSX_EXTRACT(ch_medaka_out)
     }
 
     // ---- 9. Aggregate report ------------------------------------------------

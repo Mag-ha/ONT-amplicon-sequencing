@@ -1,6 +1,6 @@
 process MEDAKA_POLISH {
     tag { "$meta.id" }
-    publishDir { "${params.outdir}/06_medaka/${meta.id}" }, mode: 'copy'
+    publishDir { "${params.outdir}/07_medaka/${meta.id}" }, mode: 'copy'
     conda 'bioconda::medaka'
 
     input:

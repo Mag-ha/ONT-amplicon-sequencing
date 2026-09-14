@@ -24,6 +24,7 @@ fastq_pass/
   -> NanoPlot (pre-filter QC)
   -> porechop_abi (adapter trim)
   -> chopper (length + quality filter, window around 1000-2000bp)
+  -> cutadapt (primer trim + ORIENT READS, --revcomp)   <- must precede consensus
   -> depth check
        low depth  ----------------------------------\
        high depth -> downsample -> minimap2+miniasm   |
@@ -31,12 +32,21 @@ fastq_pass/
                          \_ (>=1 contig) --------------|
                                                         v
                                               draft consensus (1 per sample)
-  -> racon x2 (minimap2 remap each round, on full filtered reads)
+  -> racon x2 (minimap2 remap each round, on full trimmed reads)
   -> medaka (model must match your basecaller, see below)
-  -> cutadapt (linked primer trim, both orientations)
   -> ITSx -> SSU / ITS1 / 5.8S / ITS2 / LSU (individually) + fullITS (ITS1-5.8S-ITS2) + SSU-LSU (whole amplicon)
   -> MultiQC (aggregate NanoPlot + cutadapt reports)
 ```
+
+**Why primer trimming comes before consensus building:** nanopore reads come
+off the flow cell in both orientations (~50/50), and `spoa`'s partial order
+alignment assumes a single orientation — feeding it a mixed-strand pileup
+produces a chimeric consensus, in practice *longer than any input read* and
+with unrecognizable ends. `cutadapt --revcomp` writes every read out in
+canonical forward-primer-first orientation, which is what makes the
+consensus step work at all; removing the primers while they're still intact
+on the reads is the secondary benefit. Reads where neither primer is found
+are discarded, since their orientation can't be established.
 
 Samples with too few reads to build a reliable miniasm overlap graph, and
 samples where miniasm still produces zero contigs, automatically fall back
@@ -174,7 +184,7 @@ How it works:
 | `--medaka_model` | *(required)* | no | See "Required parameters" above. |
 | `--outdir` | `results` | no | Where published outputs land. |
 | `--sample_config` | `null` | — | Path to a `.toml` file, see above. |
-| `--region_type` | `ITS` | yes (`region_type`) | `ITS` runs ITSx as the final step; anything else skips it and uses the primer-trimmed, medaka-polished consensus in `07_primer_trim/` as the final output. |
+| `--region_type` | `ITS` | yes (`region_type`) | `ITS` runs ITSx as the final step; anything else skips it and uses the medaka-polished consensus in `07_medaka/` as the final output. |
 | `--samplesheet` | `null` | no | CSV (`barcode,sample_id` header) renaming a barcode/subfolder id to a real sample name; see example below. |
 | `--barcode_kit` | `SQK-NBD114-24` | yes (`kit`) | Full ONT kit name passed to `dorado demux --kit-name`, used only when `fastq_pass` isn't already split per-sample. |
 | `--dorado_path` | `dorado` | no | Path to the Dorado binary if not on `PATH`. |
@@ -183,6 +193,7 @@ How it works:
 | `--primer_rev_name` | `LR5_ONT_R` | yes (`rev_name`) | Label only, doesn't affect trimming. |
 | `--primer_rev_seq` | `TCCTGAGGGAAACTTCG` | yes (`rev_seq`) | Reverse primer sequence, 5'→3' (its reverse-complement is what's searched for at the 3' end). |
 | `--cutadapt_max_error_rate` | `0.15` | no | Max error rate cutadapt tolerates when matching a primer. |
+| `--primer_min_overlap` | `10` | no | Minimum bp of a primer that must match a read for it to count. Reads where neither primer matches are discarded (orientation can't be established). |
 | `--amplicon_min` / `--amplicon_max` | `1000` / `2000` | yes (`length_min`/`length_max`) | Expected amplicon size window, used by chopper for length filtering. |
 | `--length_pad` | `100` | no | bp added on each side of the amplicon window before filtering, to tolerate residual adapter/barcode ahead of primer trim. |
 | `--min_quality` | `10` | no | Minimum mean read quality (chopper `-q`). |
@@ -240,9 +251,10 @@ Results land in `results/` (override with `--outdir`), organized by
 pipeline stage. Final output location depends on `--region_type`: with the
 default `ITS`, individual SSU/ITS1/5.8S/ITS2/LSU FASTAs plus the combined
 fullITS and SSU-LSU FASTAs are under `results/08_itsx/<sample>/`; for any
-other region type, `08_itsx/` is skipped and the primer-trimmed,
-medaka-polished consensus under
-`results/07_primer_trim/<sample>/` is the final output instead.
+other region type, `08_itsx/` is skipped and the medaka-polished consensus
+under `results/07_medaka/<sample>/` is the final output instead (it is
+already primer-free and correctly oriented, since both happen at the read
+level in `05_primer_trim/`).
 
 ## Notes / things to verify before trusting results on real data
 

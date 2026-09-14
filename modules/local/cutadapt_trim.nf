@@ -1,31 +1,33 @@
 process CUTADAPT_TRIM {
     tag { "$meta.id" }
-    publishDir { "${params.outdir}/07_primer_trim/${meta.id}" }, mode: 'copy'
+    publishDir { "${params.outdir}/05_primer_trim/${meta.id}" }, mode: 'copy'
     conda 'bioconda::cutadapt'
 
     input:
-    tuple val(meta), path(fasta)
+    tuple val(meta), path(fastq)
 
     output:
-    tuple val(meta), path("${meta.id}.trimmed.fasta"), emit: fasta
+    tuple val(meta), path("${meta.id}.primertrim.fastq.gz"), emit: fastq
     path "${meta.id}.cutadapt.log", emit: log
 
     script:
-    // Forward primer at the 5' end, reverse-complement of the reverse
-    // primer at the 3' end (that's what the reverse primer looks like on
-    // the top strand). --revcomp makes cutadapt also search/rescue the
-    // opposite orientation and output everything in canonical orientation.
+    // Runs on READS, before consensus building -- not on the finished
+    // consensus. Two reasons, and the orientation one is the critical one:
     //
-    // Deliberately NOT using linked-adapter syntax (-g FWD...REV_RC): that
-    // requires both primers to match essentially in full, so a consensus
-    // truncated by even a few bp at one end (common after miniasm/spoa +
-    // racon/medaka polishing, which can pull back slightly at the true
-    // termini) gets the whole read discarded. Independent -g/-a adapters
-    // let cutadapt's normal boundary-tolerant matching apply to each end
-    // separately -- it finds the longest confident partial match at a read
-    // boundary (down to -O bp overlap) rather than requiring the full
-    // primer. --discard-untrimmed then only drops a read if NEITHER primer
-    // was found at all.
+    //   1. Nanopore reads come off the flow cell in both orientations
+    //      (~50/50). spoa's partial order alignment assumes a single
+    //      orientation, so a mixed-strand pileup yields a chimeric consensus
+    //      -- in practice longer than any input read, with garbled ends.
+    //      --revcomp checks both strands and writes every read out in
+    //      canonical (forward-primer-first) orientation, which is what makes
+    //      the consensus step work at all.
+    //   2. Primers are intact on the reads; after assembly/polishing the
+    //      termini are the least reliable part of the consensus.
+    //
+    // -g and -a are independent (not a linked FWD...REV_RC adapter), so
+    // --discard-untrimmed only drops a read when NEITHER primer matched --
+    // i.e. reads whose orientation couldn't be established, which are exactly
+    // the ones that would poison the consensus.
     """
     REV_RC=\$(echo "${params.primer_rev_seq}" | rev | tr ACGTacgt TGCAtgca)
     cutadapt \\
@@ -33,10 +35,10 @@ process CUTADAPT_TRIM {
         -a "\${REV_RC}" \\
         --revcomp \\
         -e ${params.cutadapt_max_error_rate} \\
-        -O 3 \\
+        -O ${params.primer_min_overlap} \\
         -j ${task.cpus} \\
         --discard-untrimmed \\
-        -o ${meta.id}.trimmed.fasta \\
-        ${fasta} > ${meta.id}.cutadapt.log
+        -o ${meta.id}.primertrim.fastq.gz \\
+        ${fastq} > ${meta.id}.cutadapt.log
     """
 }

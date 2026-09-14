@@ -27,10 +27,11 @@ process ITSX_EXTRACT {
     // Two combined outputs on top of the individual segments:
     //   - fullITS  : ITSx's own native *.full.fasta (ITS1-5.8S-ITS2 only),
     //                just relabeled/renamed for clarity.
-    //   - SSU-LSU  : the complete primer-trimmed input, already spanning
-    //                partial SSU through partial LSU per the amplicon's
-    //                primer design -- but ITSx reverse-complements its own
-    //                extracted regions whenever a sequence matches its
+    //   - SSU-LSU  : the complete medaka consensus, which spans partial SSU
+    //                through partial LSU per the amplicon's primer design
+    //                (primers were already removed at the read level, before
+    //                consensus building) -- but ITSx reverse-complements its
+    //                own extracted regions whenever a sequence matches its
     //                reference profiles on the opposite strand, so a plain
     //                copy of the input could end up oriented opposite to
     //                the individual region files / fullITS. Checked below

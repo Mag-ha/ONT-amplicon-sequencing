@@ -1,6 +1,6 @@
 process MINIASM_ASSEMBLE {
     tag { "$meta.id" }
-    publishDir { "${params.outdir}/05a_miniasm/${meta.id}" }, mode: 'copy'
+    publishDir { "${params.outdir}/06a_miniasm/${meta.id}" }, mode: 'copy'
     conda 'bioconda::miniasm bioconda::minimap2 bioconda::seqkit'
 
     input:
@@ -10,9 +10,16 @@ process MINIASM_ASSEMBLE {
     tuple val(meta), path("${meta.id}.miniasm.fasta"), env('N_CONTIGS'), emit: result
 
     script:
+    // miniasm is a genome assembler and its defaults are sized for genomes:
+    // -s (min span) defaults to 2000bp, which is at or above a typical
+    // amplicon, so every overlap gets filtered out and the assembly comes
+    // back empty no matter how much depth a sample has. Scale it to the
+    // configured amplicon instead, and drop -c (min coverage) to 2 since an
+    // amplicon pileup is shallow compared to a genome assembly.
+    def min_span = Math.max(200, (params.amplicon_min * 0.5) as int)
     """
     minimap2 -x ava-ont -t ${task.cpus} ${fastq} ${fastq} | gzip -1 > overlaps.paf.gz
-    miniasm -f ${fastq} overlaps.paf.gz > assembly.gfa || true
+    miniasm -s ${min_span} -c 2 -f ${fastq} overlaps.paf.gz > assembly.gfa || true
 
     if [ -s assembly.gfa ]; then
         awk '/^S/{print ">"\$2"\\n"\$3}' assembly.gfa > all_contigs.fasta

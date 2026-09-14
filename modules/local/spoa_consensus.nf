@@ -1,6 +1,6 @@
 process SPOA_CONSENSUS {
     tag { "$meta.id" }
-    publishDir { "${params.outdir}/05b_spoa/${meta.id}" }, mode: 'copy'
+    publishDir { "${params.outdir}/06b_spoa/${meta.id}" }, mode: 'copy'
     conda 'bioconda::spoa'
 
     input:
