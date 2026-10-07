@@ -4,6 +4,7 @@ nextflow.enable.dsl = 2
 
 include { CONCAT_FASTQ    } from './modules/local/concat_fastq.nf'
 include { CONCAT_PER_BARCODE } from './modules/local/concat_per_barcode.nf'
+include { DORADO_BASECALL } from './modules/local/dorado_basecall.nf'
 include { DORADO_DEMUX    } from './modules/local/dorado_demux.nf'
 include { NANOPLOT        } from './modules/local/nanoplot.nf'
 include { PORECHOP_ABI    } from './modules/local/porechop_abi.nf'
@@ -36,8 +37,10 @@ def findSampleSubdirs(java.io.File dirFile) {
 // MinKNOW nests fastq_pass under <experiment>/<sample_id>/<run_id>/fastq_pass/,
 // with the intermediate folder names varying per run. Accept --input_dir
 // pointing either directly at fastq_pass, or at any parent above it, and
-// locate the actual fastq_pass directory automatically.
-def resolveFastqDir(String input_dir) {
+// locate the actual fastq_pass directory automatically. Returns null rather
+// than erroring when there's no basecalled fastq at all, so the caller can
+// fall back to basecalling raw signal instead.
+def findFastqDir(String input_dir) {
     def base = file(input_dir)
     if (!base.exists()) {
         error "--input_dir does not exist: ${input_dir}"
@@ -57,7 +60,7 @@ def resolveFastqDir(String input_dir) {
         }
     }
     if (candidates.isEmpty()) {
-        error "No fastq(.gz) files or per-sample subfolders directly in --input_dir (${input_dir}), and no 'fastq_pass' directory found underneath it. Point --input_dir at the exact folder containing your fastq files (or per-sample subfolders), or a parent of a 'fastq_pass' directory."
+        return null
     }
     if (candidates.size() > 1) {
         error "Found multiple 'fastq_pass' directories under ${input_dir}:\n" +
@@ -65,6 +68,39 @@ def resolveFastqDir(String input_dir) {
             "\nPoint --input_dir at the specific run's fastq_pass folder (or its direct parent) instead."
     }
     return file(candidates[0].toString())
+}
+
+// Raw nanopore signal: pod5 (current) or fast5 (legacy). Only consulted when
+// no basecalled fastq was found, so an existing basecall always wins over
+// re-basecalling the same run. MinKNOW writes pod5_pass/ and pod5_fail/
+// alongside each other; prefer the _pass set when both are present.
+def detectSignalDir(String input_dir) {
+    def baseFile = file(input_dir).toFile()
+
+    if (baseFile.listFiles()?.any { it.name ==~ /.*\.(pod5|fast5)$/ }) {
+        return file(input_dir)
+    }
+
+    def dirs = []
+    baseFile.eachFileRecurse { f ->
+        if (f.isFile() && f.name ==~ /.*\.(pod5|fast5)$/) {
+            dirs << f.parentFile.toString()
+        }
+    }
+    def unique = dirs.unique().sort()
+    if (unique.isEmpty()) {
+        return null
+    }
+    if (unique.size() > 1) {
+        def passOnly = unique.findAll { it.toLowerCase().contains('pass') }
+        if (passOnly.size() == 1) {
+            return file(passOnly[0])
+        }
+        error "Found raw signal files in multiple directories under ${input_dir}:\n" +
+            unique.collect { "  - ${it}" }.join('\n') +
+            "\nPoint --input_dir at the specific run's pod5 directory."
+    }
+    return file(unique[0])
 }
 
 // MinKNOW sometimes already classifies reads into per-sample subfolders
@@ -133,9 +169,18 @@ workflow {
         error "Missing required parameter --medaka_model. Find it in the run's final_summary_*.txt (basecalling model field) or via `medaka tools list_models`."
     }
 
-    // ---- 1. Gather + demultiplex ---------------------------------------
-    ch_fastq_dir  = resolveFastqDir(params.input_dir)
-    barcodeDirs   = detectBarcodeDirs(ch_fastq_dir)
+    // ---- 1. Basecall (if needed) + gather + demultiplex -------------------
+    // An existing basecall always wins: raw signal is only looked for when
+    // --input_dir holds no fastq at all, so a MinKNOW run that wrote both
+    // pod5/ and fastq_pass/ is never re-basecalled.
+    ch_fastq_dir = findFastqDir(params.input_dir)
+    signalDir    = ch_fastq_dir ? null : detectSignalDir(params.input_dir)
+
+    if (!ch_fastq_dir && !signalDir) {
+        error "Nothing to process in --input_dir (${params.input_dir}): no fastq(.gz) files, no per-sample subfolders, no 'fastq_pass' directory, and no raw signal (pod5/fast5) either."
+    }
+
+    barcodeDirs = ch_fastq_dir ? detectBarcodeDirs(ch_fastq_dir) : []
 
     if (barcodeDirs) {
         // Already split into per-barcode subfolders by MinKNOW -- just
@@ -149,12 +194,17 @@ workflow {
         }
         ch_barcode_fastqs = CONCAT_PER_BARCODE(ch_barcode_fastq_sets).fastq
     } else {
-        // Pooled, not yet demultiplexed -- concat everything, then dorado demux.
-        ch_fastq_files = Channel.fromPath("${ch_fastq_dir}/*.{fastq,fastq.gz}", checkIfExists: true)
-            .collect()
+        // One pooled fastq -- either basecalled here from raw signal, or
+        // concatenated from existing fastq -- then split by barcode.
+        if (signalDir) {
+            ch_pooled = DORADO_BASECALL(signalDir).fastq
+        } else {
+            ch_fastq_files = Channel.fromPath("${ch_fastq_dir}/*.{fastq,fastq.gz}", checkIfExists: true)
+                .collect()
+            ch_pooled = CONCAT_FASTQ(ch_fastq_files).fastq
+        }
 
-        CONCAT_FASTQ(ch_fastq_files)
-        DORADO_DEMUX(CONCAT_FASTQ.out.fastq)
+        DORADO_DEMUX(ch_pooled)
 
         // Normalize demux tool output filenames (e.g. dorado's
         // "SQK-NBD114-24_barcode01.fastq") down to a plain "barcode01" id, so

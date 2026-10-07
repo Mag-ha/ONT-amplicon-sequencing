@@ -17,7 +17,10 @@ CLI flags.
 ## Pipeline
 
 ```
-fastq_pass/
+--input_dir
+  -> basecalled fastq already present?
+       no  -> dorado basecaller (pod5/fast5) -> pooled fastq
+       yes -> use it as-is (never re-basecalled)
   -> already split into per-sample subfolders by MinKNOW? (any naming)
        yes -> concat each subfolder's chunks directly             [per sample]
        no  -> concat everything -> dorado demux (--kit-name ...)  [per barcode]
@@ -37,6 +40,15 @@ fastq_pass/
   -> ITSx -> SSU / ITS1 / 5.8S / ITS2 / LSU (individually) + fullITS (ITS1-5.8S-ITS2) + SSU-LSU (whole amplicon)
   -> MultiQC (aggregate NanoPlot + cutadapt reports)
 ```
+
+**Basecalling:** only runs when `--input_dir` contains raw signal
+(`.pod5`, or legacy `.fast5`) and **no** basecalled fastq anywhere under it.
+A MinKNOW run that wrote both `pod5/` and `fastq_pass/` uses the existing
+fastq and is never re-basecalled. Be aware this step is GPU work in
+practice — a `sup`-model basecall on CPU takes days, not hours, so under
+WSL2 you need working CUDA passthrough before pointing the pipeline at
+pod5. `--dorado_model` must also correspond to `--medaka_model`, or
+polishing degrades the consensus silently.
 
 **Why primer trimming comes before consensus building:** nanopore reads come
 off the flow cell in both orientations (~50/50), and `spoa`'s partial order
@@ -106,20 +118,21 @@ file I/O.
 
 ## Required parameters
 
-- `--input_dir` — directory of pooled, non-demultiplexed fastq/fastq.gz
-  files. Can point directly at a `fastq_pass/` folder, or at any parent
-  above it (e.g. the experiment folder MinKNOW created) — the pipeline
-  searches recursively for a single `fastq_pass` directory and uses that,
-  so you don't need to know the exact `<sample_id>/<run_id>/` nesting
-  MinKNOW generates for a given run. Only `fastq_pass` reads are used
-  (`fastq_fail` is intentionally ignored even if present nearby). Errors
-  out if it finds more than one `fastq_pass` directory underneath, or none
-  and no fastq files directly in `--input_dir` either — in either case,
-  point `--input_dir` at the exact folder you mean.
-- `--medaka_model` — must match the basecalling model used in MinKNOW.
-  Find it in the run's `final_summary_*.txt` (basecalling model field), or
-  list valid names with `medaka tools list_models`. Example:
-  `r1041_e82_400bps_sup_v5.0.0`.
+- `--input_dir` — the run directory. Can point directly at a `fastq_pass/`
+  folder, or at any parent above it (e.g. the experiment folder MinKNOW
+  created) — the pipeline searches recursively for a single `fastq_pass`
+  directory and uses that, so you don't need to know the exact
+  `<sample_id>/<run_id>/` nesting MinKNOW generates for a given run. Only
+  `fastq_pass` reads are used (`fastq_fail` is intentionally ignored even if
+  present nearby). Errors out if it finds more than one `fastq_pass`
+  directory underneath — point `--input_dir` at the exact folder you mean.
+  If there's no basecalled fastq anywhere under it, the pipeline looks for
+  raw signal (`.pod5`/`.fast5`) instead and basecalls it with Dorado first;
+  see the basecalling note above.
+- `--medaka_model` — must match the basecalling model: whatever MinKNOW used
+  (find it in the run's `final_summary_*.txt`, basecalling model field), or
+  `--dorado_model` if the pipeline did the basecalling. List valid names
+  with `medaka tools list_models`. Example: `r1041_e82_400bps_sup_v5.0.0`.
 
 ## Configuration file (`--sample_config`)
 
@@ -188,6 +201,8 @@ How it works:
 | `--samplesheet` | `null` | no | CSV (`barcode,sample_id` header) renaming a barcode/subfolder id to a real sample name; see example below. |
 | `--barcode_kit` | `SQK-NBD114-24` | yes (`kit`) | Full ONT kit name passed to `dorado demux --kit-name`, used only when `fastq_pass` isn't already split per-sample. |
 | `--dorado_path` | `dorado` | no | Path to the Dorado binary if not on `PATH`. |
+| `--dorado_model` | `sup` | no | Basecalling model — dorado shorthand (`fast`/`hac`/`sup`) or a full model name. Only used when basecalling actually runs. Must correspond to `--medaka_model`. |
+| `--dorado_device` | `auto` | no | Basecalling device, e.g. `cuda:all` to pin a GPU or `cpu`. CPU basecalling of a full run takes days. |
 | `--primer_fwd_name` | `V9G_ONT_F` | yes (`fwd_name`) | Label only, doesn't affect trimming. |
 | `--primer_fwd_seq` | `TTAAGTCCCTGCCCTTTGTA` | yes (`fwd_seq`) | Forward primer sequence, 5'→3'. |
 | `--primer_rev_name` | `LR5_ONT_R` | yes (`rev_name`) | Label only, doesn't affect trimming. |
