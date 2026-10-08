@@ -1,4 +1,4 @@
-# Example --sample_config file for ONT-ITS-amplicon-sequencing.
+# Example --sample_config file for the ONT amplicon sequencing pipeline.
 # Pass with: nextflow run main.nf --sample_config path/to/this_file.toml ...
 #
 # Every key here is optional -- anything left out keeps nextflow.config's
@@ -11,10 +11,11 @@
 length_min = 1000
 length_max = 2000
 
-# "ITS" (case-insensitive) runs ITSx as the final step, extracting
-# ITS1/5.8S/ITS2/full into 08_itsx/. Any other value (e.g. "other", "16S",
-# "COI") skips ITSx entirely -- the primer-trimmed, medaka-polished
-# consensus in 07_primer_trim/ becomes the final per-sample output instead.
+# "ITS" (case-insensitive) runs ITSx as the final step, writing SSU, ITS1,
+# 5.8S, ITS2 and LSU individually plus combined fullITS and SSU-LSU files
+# into 08_itsx/. Any other value (e.g. "other", "16S", "COI") skips ITSx
+# entirely -- the medaka-polished consensus in 07_medaka/ becomes the final
+# per-sample output instead (already primer-free and correctly oriented).
 region_type = "ITS"
 
 [primers]
