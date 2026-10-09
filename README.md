@@ -228,63 +228,12 @@ barcode02,SampleB
 
 ---
 
-## Configuration file (`--sample_config`)
-
-The settings that genuinely change between amplicons and projects — length
-window, primers, region type, barcoding kit — can be bundled into one `.toml`
-file instead of being passed as separate flags. Copy
-`assets/sample_config.example.toml`, rename it per project, edit it, and pass it
-in:
-
-```bash
-nextflow run main.nf --sample_config my_16S_run.toml --input_dir ... --medaka_model ...
-```
-
-```toml
-[amplicon]
-length_min  = 1000
-length_max  = 2000
-region_type = "ITS"
-
-[primers]
-fwd_name = "V9G_ONT_F"
-fwd_seq  = "TTAAGTCCCTGCCCTTTGTA"
-rev_name = "LR5_ONT_R"
-rev_seq  = "TCCTGAGGGAAACTTCG"
-
-[barcoding]
-kit = "SQK-NBD114-24"
-```
-
-| TOML key      | Pipeline parameter  |
-|---------------|---------------------|
-| `length_min`  | `--amplicon_min`    |
-| `length_max`  | `--amplicon_max`    |
-| `region_type` | `--region_type`     |
-| `fwd_name`    | `--primer_fwd_name` |
-| `fwd_seq`     | `--primer_fwd_seq`  |
-| `rev_name`    | `--primer_rev_name` |
-| `rev_seq`     | `--primer_rev_seq`  |
-| `kit`         | `--barcode_kit`     |
-
-How it behaves:
-
-- **Every key is optional.** Anything left out keeps the default from
-  `nextflow.config`.
-- **The file wins over the CLI.** It is applied at the start of the workflow, so
-  a key present in the file overrides both the default *and* an equivalent
-  `--flag` passed on the same command line. Leave a key out of the file if you
-  want a one-off CLI override to take effect for that run.
-- **`[section]` headers are cosmetic.** The parser is a small hand-rolled one
-  written for exactly this flat schema — double-quoted strings, bare integers,
-  `#` comments (full-line or trailing). It is not a general-purpose TOML
-  implementation: no nested tables, arrays, or multi-line strings.
-
----
-
 ## Parameters
 
-`nextflow.config` is the source of truth; this table mirrors it.
+`nextflow.config` is the source of truth; these tables mirror it. The handful
+that change per amplicon can also be set in one file — see
+[Configuration file](#configuration-file---sample_config) at the end of this
+section.
 
 ### Required
 
@@ -352,7 +301,7 @@ matching the tier matters more than matching the version digits.
 | Parameter | Default | In TOML | Description |
 |---|---|---|---|
 | `--outdir` | `results` | — | Where published outputs land. |
-| `--sample_config` | `null` | — | Path to a `.toml` file, see above. |
+| `--sample_config` | `null` | — | Path to a `.toml` file bundling the per-amplicon settings, see [below](#configuration-file---sample_config). |
 | `--samplesheet` | `null` | — | CSV (`barcode,sample_id`) renaming sample ids. |
 | `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx; the medaka consensus in `07_medaka/` is then the final output. |
 | `--threads` | `4` | — | CPUs per process (also `process.cpus`). Every multithreaded tool in the pipeline is wired to this. |
@@ -381,6 +330,58 @@ Racon polishing is fixed at **2 rounds** and is not configurable: Nextflow's
 strict syntax forbids calling a process from inside a Groovy loop or closure, so
 the rounds are written out as two explicit calls in `main.nf` rather than looped
 over a parameter.
+
+### Configuration file (`--sample_config`)
+
+The settings that genuinely change between amplicons and projects — length
+window, primers, region type, barcoding kit — can be bundled into one `.toml`
+file instead of being passed as separate flags. Copy
+`assets/sample_config.example.toml`, rename it per project, edit it, and pass it
+in:
+
+```bash
+nextflow run main.nf --sample_config my_16S_run.toml --input_dir ... --medaka_model ...
+```
+
+```toml
+[amplicon]
+length_min  = 1000
+length_max  = 2000
+region_type = "ITS"
+
+[primers]
+fwd_name = "V9G_ONT_F"
+fwd_seq  = "TTAAGTCCCTGCCCTTTGTA"
+rev_name = "LR5_ONT_R"
+rev_seq  = "TCCTGAGGGAAACTTCG"
+
+[barcoding]
+kit = "SQK-NBD114-24"
+```
+
+| TOML key      | Pipeline parameter  |
+|---------------|---------------------|
+| `length_min`  | `--amplicon_min`    |
+| `length_max`  | `--amplicon_max`    |
+| `region_type` | `--region_type`     |
+| `fwd_name`    | `--primer_fwd_name` |
+| `fwd_seq`     | `--primer_fwd_seq`  |
+| `rev_name`    | `--primer_rev_name` |
+| `rev_seq`     | `--primer_rev_seq`  |
+| `kit`         | `--barcode_kit`     |
+
+How it behaves:
+
+- **Every key is optional.** Anything left out keeps the default from
+  `nextflow.config`.
+- **The file wins over the CLI.** It is applied at the start of the workflow, so
+  a key present in the file overrides both the default *and* an equivalent
+  `--flag` passed on the same command line. Leave a key out of the file if you
+  want a one-off CLI override to take effect for that run.
+- **`[section]` headers are cosmetic.** The parser is a small hand-rolled one
+  written for exactly this flat schema — double-quoted strings, bare integers,
+  `#` comments (full-line or trailing). It is not a general-purpose TOML
+  implementation: no nested tables, arrays, or multi-line strings.
 
 ---
 
