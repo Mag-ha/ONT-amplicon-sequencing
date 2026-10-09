@@ -7,7 +7,11 @@ process NANOPLOT {
     tuple val(meta), path(fastq)
 
     output:
-    path "*", emit: report
+    // NanoPlot's -p prefixes every file it writes with the sample id, so this
+    // glob takes its outputs and leaves the staged input fastq behind -- a
+    // bare "*" published the input into 02_qc/ as well, and handed it to
+    // MultiQC.
+    path "${meta.id}_*", emit: report
 
     script:
     // No known NanoPlot flag suppresses its per-plot HTML output at the

@@ -362,16 +362,17 @@ You need it when:
 | `--medaka_model` | `null` *(auto)* | — | Overrides the automatically derived polishing model — see [How the medaka model is chosen](#how-the-medaka-model-is-chosen). |
 | `--samplesheet` | `null` | — | CSV (`barcode,sample_id`) renaming sample ids. |
 | `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx; the medaka consensus in `07_medaka/` is then the final output. |
-| `--threads` | `4` | — | CPUs per process (also `process.cpus`). Passed to every tool that takes a thread count: NanoPlot, `dorado demux`, porechop_abi, chopper, seqkit, minimap2, racon, medaka, cutadapt and ITSx. `spoa`, the concatenation steps and MultiQC are not given one; Dorado *basecalling* throughput is governed by `--dorado_device` instead. |
+| `--threads` | `4` | — | CPUs per process; `nextflow.config` sets `process.cpus` from it and each module passes `task.cpus` on. Passed to every tool that takes a thread count: NanoPlot, `dorado demux`, porechop_abi, chopper, seqkit, minimap2, racon, medaka, cutadapt and ITSx. `spoa`, the concatenation steps and MultiQC are not given one; Dorado *basecalling* throughput is governed by `--dorado_device` instead. |
 | **Basecalling / demux** | | | |
 | `--barcode_kit` | `SQK-NBD114-24` | `kit` | Full ONT kit name for `dorado demux --kit-name`. Only used when the input is not already split per sample. |
 | `--dorado_path` | `dorado` | — | Path to the Dorado binary, if not on `PATH`. |
 | `--dorado_model` | `dna_r10.4.1_e8.2_400bps_hac@v5.2.0` | — | Basecalling model, used only when basecalling actually runs. A **full** model name by default rather than a `fast`/`hac`/`sup` shorthand, so the matching medaka model can be looked up; a shorthand leaves dorado to choose at runtime, and then `--medaka_model` must be set too. This default matches what MinKNOW's live basecalling produces on R10.4.1/E8.2, so a re-basecalled run stays consistent with the rest of the dataset — swap in the `sup` equivalent for offline basecalling if the GPU time is there. |
 | `--dorado_device` | `auto` | — | e.g. `cuda:all` to pin a GPU, or `cpu`. CPU basecalling of a full run takes days. |
+| `--qcat_min_score` | `60` | — | Only read by the unused qcat fallback module (see [caveats](#scope-and-known-caveats)); irrelevant unless you swap it in. |
 | **Primers** | | | |
 | `--primer_fwd_seq` | `TTAAGTCCCTGCCCTTTGTA` | `fwd_seq` | Forward primer, 5'→3'. Searched at the read's 5' end (cutadapt `-g`). |
 | `--primer_rev_seq` | `TCCTGAGGGAAACTTCG` | `rev_seq` | Reverse primer, 5'→3'. Its reverse complement is computed by the pipeline and searched at the 3' end (cutadapt `-a`) — enter the primer as ordered, not pre-reverse-complemented. |
-| `--primer_fwd_name` / `--primer_rev_name` | `V9G_ONT_F` / `LR5_ONT_R` | `fwd_name` / `rev_name` | Labels only; they do not affect trimming. |
+| `--primer_fwd_name` / `--primer_rev_name` | `V9G_ONT_F` / `LR5_ONT_R` | `fwd_name` / `rev_name` | Recorded for provenance only. No process reads them — they do not affect trimming and do not appear in any output. |
 | `--cutadapt_max_error_rate` | `0.15` | — | Error rate cutadapt tolerates in a primer match. |
 | `--primer_min_overlap` | `10` | — | Minimum bp of a primer that must match. Reads where *neither* primer matches are discarded, since their orientation cannot be established. |
 | **Filtering** | | | |
@@ -504,8 +505,8 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 |---|---|
 | `00_basecall/` | `basecalled.fastq.gz` — only if the pipeline basecalled raw signal. |
 | `00_concat/` | `pooled.fastq.gz` — only if it had to pool a flat input before demux. |
-| `01_demux/` | Per-barcode fastq from `dorado demux` — only if it had to demultiplex. |
-| `02_qc/` *(per sample)* | NanoPlot: `<sample>_NanoPlot-report.html`, `NanoStats.txt`, and PNGs of the plots that are useful for amplicons. |
+| `01_demux/` | Per-barcode fastq from `dorado demux`, under a `demux_out/` subfolder — only if it had to demultiplex. Unassigned reads land in an `*unclassified*.fastq` beside them. |
+| `02_qc/` *(per sample)* | NanoPlot, on the reads **before** trimming and filtering: `<sample>_NanoPlot-report.html`, `<sample>_NanoStats.txt`, and PNGs of the plots worth having for an amplicon (weighted read-length histogram, length-vs-quality KDE, yield by length). The non-weighted and log-transformed histograms, the dot-plot variant and the per-plot HTML copies are deleted — NanoPlot has no flag to suppress them. |
 | `03_trim_adapters/` *(per sample)* | `<sample>.porechop.fastq.gz` — sequencing adapters/barcodes removed. |
 | `04_length_filter/` *(per sample)* | `<sample>.filtered.fastq.gz` — inside the padded length window and above the quality floor. |
 | `05_primer_trim/` *(per sample)* | `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. |
@@ -544,6 +545,110 @@ rather than aborting the run.
 
 ---
 
+## Troubleshooting
+
+Messages you are likely to meet, and what each one means.
+
+### `nextflow lint .` reports an error, or a run dies with `Unexpected input: ...`
+
+The script does not compile, so nothing ran. Usually it means a pull landed
+half-applied or not at all — check you are actually up to date:
+
+```bash
+git status --short      # anything listed blocks a pull (see below)
+git log --oneline -1
+nextflow lint .
+```
+
+### `git pull`: "Your local changes to the following files would be overwritten by merge"
+
+A tracked file has been edited locally. `git pull` is all-or-nothing, so **no**
+commits are applied — you silently stay on the old code, which then fails in
+confusing ways. The usual culprit is editing
+`assets/sample_config.example.toml` in place. Keep your settings under a name
+of your own instead:
+
+```bash
+cp assets/sample_config.example.toml my_run.toml   # untracked, survives pulls
+git restore assets/sample_config.example.toml
+git pull origin <branch>
+```
+
+### Your `--sample_config` changes seem to do nothing
+
+Check the flag is actually being passed — without it the file is never read and
+every value silently comes from `nextflow.config`:
+
+```bash
+grep -n "sample_config" your_wrapper.sh
+```
+
+### `Run name ... has been already used`
+
+Nextflow refuses to reuse a run name unless you also pass `-resume`. Either use
+a new `-name`, add `-resume`, or clear the history (`rm -rf .nextflow
+.nextflow.log*`), which frees the old names for a clean re-run.
+
+### `Run name ... does not match pattern`
+
+Nextflow run names must start with a letter: `20260910_ITS` is rejected,
+`ITS_20260910` is fine.
+
+### `Could not read the basecalling model from the reads in ...`
+
+Neither recognised header convention was found. The message prints the first
+header it saw — compare it against the two forms under
+[How the medaka model is chosen](#how-the-medaka-model-is-chosen). Pass
+`--medaka_model` explicitly to proceed.
+
+### medaka: `not a recognised basecaller model`
+
+Your reads name a basecaller model your installed medaka does not know —
+typically one newer than that medaka release. Either update medaka or pass
+`--medaka_model` with a model it does ship (`medaka tools list_models`).
+
+### A sample's `06a_miniasm/<sample>.miniasm.fasta` is empty
+
+Expected. That sample took the spoa route; its draft is in
+`06b_spoa/<sample>.spoa.fasta` and it continues through polishing normally.
+
+### A sample has no output at all
+
+It most likely lost every read at primer trimming, which drops reads whose
+orientation cannot be established. The pipeline warns and carries on. Confirm
+in `05_primer_trim/<sample>/<sample>.cutadapt.log` — look at the "discarded as
+untrimmed" count. A sample at or near 100% discarded usually means the primer
+sequences in your config do not match what was actually amplified.
+
+### `No space left on device`
+
+Nextflow's work directory. See [Disk and re-running](#disk-and-re-running).
+
+---
+
+## Disk and re-running
+
+| What | Where | Safe to delete |
+|---|---|---|
+| Task scratch + resume cache | `-work-dir` (defaults to `./work`) | **Yes** — this is the bulk of it |
+| Run history + resume index | `.nextflow/`, `.nextflow.log*` in the launch directory | **Yes** — also frees used run names |
+| Published results | `--outdir` | Yes, but they are the deliverable |
+| Conda environments | `.conda-envs/` in the repo | **No** — rebuilding these is the slow first run |
+| medaka models | `~/.medaka/` | No |
+
+Published results are copies, not links (every `publishDir` uses
+`mode: 'copy'`), so deleting the work directory never breaks them.
+
+You do not need to delete anything to re-run from scratch — just omit
+`-resume`. Deleting is for reclaiming disk. For a full clean slate:
+
+```bash
+rm -rf "$HOME/nf-work"/*          # or ./work
+rm -rf .nextflow .nextflow.log*   # frees your run names for reuse
+```
+
+---
+
 ## Scope and known caveats
 
 - **Out of scope by design:** chimera detection and taxonomic classification
@@ -559,6 +664,7 @@ rather than aborting the run.
   already split per sample, so they see less use than the rest of the pipeline.
 - **`modules/local/qcat_demux.nf` is kept as a fallback** for environments where
   Dorado cannot be installed (qcat is on Bioconda, needs no external binary).
+  It is not exercised by any run, so treat it as untested.
   It is not wired into `main.nf`; swap it in place of `DORADO_DEMUX` if needed.
   Note qcat is deprecated upstream and does not know the newest kits.
 - **Non-barcoded runs are not supported.** The pipeline assumes one barcode per
