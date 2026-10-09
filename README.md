@@ -8,8 +8,8 @@ Point it at a MinKNOW run directory and it works out where to start:
 - **Reads already basecalled** (a `fastq_pass/` somewhere under `--input_dir`) —
   the usual case — it starts from those. Existing basecalls are never redone.
 - **Raw signal only** (`.pod5`, or legacy `.fast5`, and no fastq anywhere) — it
-  basecalls with **Dorado** first. This is GPU work in practice: a `sup`-model
-  basecall on CPU takes days, not hours, and under WSL2 it needs working CUDA
+  basecalls with **Dorado** first. This is GPU work in practice: basecalling a
+  full run on CPU takes days, not hours, and under WSL2 it needs working CUDA
   passthrough.
 
 From there: split reads per sample, QC, trim adapters, filter by length and
@@ -77,7 +77,7 @@ itself. See [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
   one draft consensus per sample
   |
        racon x2 ............. minimap2 remap each round, on all trimmed reads
-  [07] medaka ............... final consensus (model must match the basecaller)
+  [07] medaka ............... final consensus (model derived from the basecaller)
   [08] ITSx ................. only when --region_type is ITS
        multiqc .............. aggregates NanoPlot + cutadapt reports
 ```
@@ -112,8 +112,10 @@ every overlap is filtered out and miniasm returns nothing for *every* sample.)
 `--input_dir` contains raw signal (`.pod5`, or legacy `.fast5`) and **no**
 basecalled fastq anywhere underneath. A MinKNOW run that wrote both `pod5/` and
 `fastq_pass/` uses the existing fastq. Be aware this step is GPU work in
-practice — a `sup`-model basecall on CPU takes days, not hours — so under WSL2
-you need working CUDA passthrough before pointing the pipeline at pod5.
+practice — basecalling a full run on CPU takes days, not hours — so under WSL2
+you need working CUDA passthrough before pointing the pipeline at pod5. The
+model Dorado uses also determines the polishing model, so the two stay in step
+— see [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
 
 ---
 
@@ -134,6 +136,8 @@ you need working CUDA passthrough before pointing the pipeline at pod5.
   Dorado is only needed if the pipeline actually has to demultiplex or basecall —
   a run whose reads MinKNOW already split per sample never calls it.
 - `ITSx` needs HMMER, which bioconda pulls in as a dependency.
+- **medaka downloads its consensus model** on first use, into `~/.medaka/`, so
+  the first polishing task of a new model needs network access.
 
 Tools used, all installed via conda: `nanoplot`, `porechop_abi`, `chopper`,
 `seqkit`, `minimap2`, `miniasm`, `spoa`, `racon`, `medaka`, `cutadapt`, `ITSx`,
@@ -173,10 +177,8 @@ The run directory. It can be:
 
 - the exact `fastq_pass/` folder, **or**
 - any parent above it — including the experiment folder MinKNOW created, with
-  its `<sample_id>/<run_id>/fastq_pass/` nesting. The pipeline searches
-  recursively for a single `fastq_pass` directory and uses that, so you do not
-  need to know the exact nesting for a given run. If it finds more than one, it
-  stops and asks you to be specific.
+  its `<sample_id>/<run_id>/fastq_pass/` nesting, so you do not need to know the
+  exact nesting for a given run.
 - a folder of raw signal, or a run folder containing one — if there is no
   basecalled fastq anywhere underneath, the pipeline looks for `.pod5`/`.fast5`
   instead and basecalls with Dorado first. Where MinKNOW wrote both `pod5_pass/`
@@ -244,8 +246,8 @@ section.
 |---|---|
 | `--input_dir` | Run directory — see [Input](#input). |
 
-That is the only one. `--medaka_model` used to be required too and is now
-derived automatically — see below.
+That really is the only one — notably the polishing model is derived rather
+than requested, as described next.
 
 #### How the medaka model is chosen
 
@@ -313,13 +315,18 @@ r1041_e82_400bps_hac_v5.2.0
  `------------------------- pore / flow cell (R10.4.1)
 ```
 
-`--medaka_model` overrides the automatic choice. It takes either a medaka model
-name (`r1041_e82_400bps_hac_v5.2.0` — `medaka tools list_models` lists the valid
-ones) or a basecaller model name with a `:consensus` suffix. You need it when:
+`--medaka_model` overrides the automatic choice. It takes **either** a medaka
+model name (`r1041_e82_400bps_hac_v5.2.0` — `medaka tools list_models` lists the
+valid ones) **or** a basecaller model name with a `:consensus` suffix — one or
+the other, not both: a medaka name with `:consensus` appended is not recognised.
+You need it when:
 
-- the reads carry no model tag, or a basecaller model newer than your installed
-  medaka knows — the run fails with medaka's own "not a recognised basecaller
-  model" error rather than guessing, so the fix is to name a model explicitly;
+- the reads carry no model tag at all — the pipeline stops at startup
+  ("Could not read the basecalling model from the reads in ...") rather than
+  guessing;
+- the reads name a basecaller model your installed medaka does not know, e.g.
+  one newer than that medaka release — the medaka task fails with medaka's own
+  "not a recognised basecaller model" error;
 - the reads were basecalled with a `fast` model — medaka does not support those
   at all, and says so. Re-basecall with `hac` or `sup`;
 - `--dorado_model` is one of dorado's `fast`/`hac`/`sup` shorthands, which leave
@@ -333,10 +340,10 @@ ones) or a basecaller model name with a `:consensus` suffix. You need it when:
 |---|---|---|---|
 | `--outdir` | `results` | — | Where published outputs land. |
 | `--sample_config` | `null` | — | Path to a `.toml` file bundling the per-amplicon settings, see [below](#configuration-file---sample_config). |
-| `--medaka_model` | *(auto)* | — | Overrides the automatically chosen polishing model — see [How the medaka model is chosen](#how-the-medaka-model-is-chosen). |
+| `--medaka_model` | `null` *(auto)* | — | Overrides the automatically derived polishing model — see [How the medaka model is chosen](#how-the-medaka-model-is-chosen). |
 | `--samplesheet` | `null` | — | CSV (`barcode,sample_id`) renaming sample ids. |
 | `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx; the medaka consensus in `07_medaka/` is then the final output. |
-| `--threads` | `4` | — | CPUs per process (also `process.cpus`). Every multithreaded tool in the pipeline is wired to this. |
+| `--threads` | `4` | — | CPUs per process (also `process.cpus`). Passed to every tool that takes a thread count: NanoPlot, `dorado demux`, porechop_abi, chopper, seqkit, minimap2, racon, medaka, cutadapt and ITSx. `spoa`, the concatenation steps and MultiQC are not given one; Dorado *basecalling* throughput is governed by `--dorado_device` instead. |
 | **Basecalling / demux** | | | |
 | `--barcode_kit` | `SQK-NBD114-24` | `kit` | Full ONT kit name for `dorado demux --kit-name`. Only used when the input is not already split per sample. |
 | `--dorado_path` | `dorado` | — | Path to the Dorado binary, if not on `PATH`. |
