@@ -3,9 +3,19 @@
 A Nextflow (DSL2) pipeline that turns an Oxford Nanopore amplicon run into one
 polished consensus sequence per sample.
 
-Point it at a MinKNOW run directory and it will — as needed — basecall, split
-reads per sample, QC, trim, orient, build a consensus, polish it twice, and
-(for ITS amplicons) split the result into its individual ribosomal regions.
+Point it at a MinKNOW run directory and it works out where to start:
+
+- **Reads already basecalled** (a `fastq_pass/` somewhere under `--input_dir`) —
+  the usual case — it starts from those. Existing basecalls are never redone.
+- **Raw signal only** (`.pod5`, or legacy `.fast5`, and no fastq anywhere) — it
+  basecalls with **Dorado** first. This is GPU work in practice: a `sup`-model
+  basecall on CPU takes days, not hours, and under WSL2 it needs working CUDA
+  passthrough.
+
+From there: split reads per sample, QC, trim adapters, filter by length and
+quality, trim primers and normalise read orientation, build a consensus, polish
+it twice, and — for ITS amplicons — split the result into its individual
+ribosomal regions.
 
 **Default configuration** targets fungal ITS with the `V9G_ONT_F` / `LR5_ONT_R`
 primer pair (partial SSU – ITS1 – 5.8S – ITS2 – partial LSU, ~1000–2000 bp) and
@@ -28,6 +38,10 @@ nextflow run main.nf \
 
 Two parameters are required: `--input_dir` and `--medaka_model`. Everything
 else has a default (see [Parameters](#parameters)).
+
+`--medaka_model` must match the model the reads were basecalled with, whether
+that was MinKNOW or this pipeline — a mismatch degrades the consensus with no
+warning. See [Required](#required) for how to find it and what the name means.
 
 ---
 
@@ -277,7 +291,61 @@ How it behaves:
 | Parameter | Description |
 |---|---|
 | `--input_dir` | Run directory — see [Input](#input). |
-| `--medaka_model` | Must match the model the reads were basecalled with: whatever MinKNOW used (look for the basecalling-model field in the run's `final_summary_*.txt`), or `--dorado_model` if this pipeline did the basecalling. List valid names with `medaka tools list_models`. A mismatched model degrades the consensus silently. Example: `r1041_e82_400bps_sup_v5.0.0`. |
+| `--medaka_model` | The medaka model matching the basecaller — see below. Example: `r1041_e82_400bps_sup_v5.0.0`. |
+
+#### Finding the right `--medaka_model`
+
+Medaka is not a general-purpose error corrector: it is a network trained on
+reads from one specific basecaller model, and what it learned is *that model's
+error profile* — which mistakes it makes, in which sequence contexts, how often.
+Given the wrong model it reads the pileup with the wrong priors, under-correcting
+errors it does not expect and "correcting" agreement it misreads as systematic
+bias. It accepts any model name you hand it and prints **no warning**, so a
+mismatch shows up only as a quietly worse consensus.
+
+If this pipeline did the basecalling, match `--dorado_model`. Otherwise read the
+model straight out of the reads — dorado stamps it into every fastq header,
+which is more dependable than the run's summary or report files:
+
+```bash
+zcat "$(find /path/to/run -name '*.fastq.gz' | head -1)" \
+  | head -1 | tr ' ' '\n' | grep -i model
+# basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.0.0
+```
+
+Note the tier (`fast` / `hac` / `sup`). **MinKNOW's live basecalling commonly
+defaults to `hac`**, because `sup` is several times slower and often cannot keep
+pace with the sequencer in real time — so unless sup was selected deliberately,
+expect `hac`.
+
+Translate dorado's name into medaka's mechanically — drop `dna_`, strip the dots
+from the chemistry fields, turn `@v` into `_v`:
+
+```
+dorado:  dna_r10.4.1_e8.2_400bps_hac@v5.0.0
+medaka:      r1041_e82_400bps_hac_v5.0.0
+```
+
+```
+r1041_e82_400bps_sup_v5.0.0
+ |     |    |      |    `-- model version
+ |     |    |      `------- accuracy tier: fast | hac | sup
+ |     |    `-------------- translocation speed
+ |     `------------------- kit chemistry (E8.2)
+ `------------------------- pore / flow cell (R10.4.1)
+```
+
+Every component has to match, not just the tier. Then confirm your installed
+medaka actually ships it:
+
+```bash
+medaka tools list_models
+```
+
+That list is the ground truth — medaka does not carry a model for every dorado
+release, and the set differs between medaka versions. If your exact version is
+missing, take the nearest entry with the **same chemistry and the same tier**;
+matching the tier matters more than matching the version digits.
 
 ### Optional
 

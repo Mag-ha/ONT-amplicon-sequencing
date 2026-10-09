@@ -193,7 +193,7 @@ workflow {
         error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/, or a parent folder containing it)"
     }
     if (!params.medaka_model) {
-        error "Missing required parameter --medaka_model. Find it in the run's final_summary_*.txt (basecalling model field) or via `medaka tools list_models`."
+        error "Missing required parameter --medaka_model. It must match the model the reads were basecalled with: read it from any fastq header (basecall_model_version_id=...), translating dorado's dna_r10.4.1_e8.2_400bps_hac@v5.0.0 to medaka's r1041_e82_400bps_hac_v5.0.0, and check it against `medaka tools list_models`. See the README."
     }
 
     // ---- 1. Basecall (if needed) + gather + demultiplex -------------------
