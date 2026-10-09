@@ -31,19 +31,18 @@ either through a single
 
 ```bash
 nextflow run main.nf \
-  --input_dir    /path/to/minknow_run_folder \
-  --medaka_model r1041_e82_400bps_sup_v5.0.0 \
-  --outdir       results/myrun \
-  -name          myrun \
+  --input_dir /path/to/minknow_run_folder \
+  --outdir    results/myrun \
+  -name       myrun \
   -resume
 ```
 
-Two parameters are required: `--input_dir` and `--medaka_model`. Everything
-else has a default (see [Parameters](#parameters)).
+`--input_dir` is the only required parameter; everything else has a default
+(see [Parameters](#parameters)).
 
-`--medaka_model` must match the model the reads were basecalled with, whether
-that was MinKNOW or this pipeline — a mismatch degrades the consensus with no
-warning. See [Required](#required) for how to find it and what the name means.
+In particular you do **not** have to name a polishing model: the pipeline reads
+the basecalling model out of your reads and derives the matching medaka model
+itself. See [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
 
 ---
 
@@ -129,7 +128,9 @@ you need working CUDA passthrough before pointing the pipeline at pod5.
 - **Dorado**, installed separately — it is *not* on Bioconda. Download a release
   from <https://github.com/nanoporetech/dorado/releases>, unpack it, and either
   put its `bin/` on `PATH` or pass `--dorado_path /path/to/dorado`. A CPU-only
-  build is sufficient for demultiplexing; basecalling wants a GPU.
+  build is sufficient for demultiplexing; basecalling wants a GPU, and fetches
+  the basecalling model on first use (or pre-fetch it with
+  `dorado download --model <name>`).
   Dorado is only needed if the pipeline actually has to demultiplex or basecall —
   a run whose reads MinKNOW already split per sample never calls it.
 - `ITSx` needs HMMER, which bioconda pulls in as a dependency.
@@ -242,43 +243,69 @@ section.
 | Parameter | Description |
 |---|---|
 | `--input_dir` | Run directory — see [Input](#input). |
-| `--medaka_model` | The medaka model matching the basecaller — see below. Example: `r1041_e82_400bps_sup_v5.0.0`. |
 
-#### Finding the right `--medaka_model`
+That is the only one. `--medaka_model` used to be required too and is now
+derived automatically — see below.
+
+#### How the medaka model is chosen
 
 Medaka is not a general-purpose error corrector: it is a network trained on
 reads from one specific basecaller model, and what it learned is *that model's
 error profile* — which mistakes it makes, in which sequence contexts, how often.
 Given the wrong model it reads the pileup with the wrong priors, under-correcting
 errors it does not expect and "correcting" agreement it misreads as systematic
-bias. It accepts any model name you hand it and prints **no warning**, so a
-mismatch shows up only as a quietly worse consensus.
+bias. Nothing warns you: a mismatch shows up only as a quietly worse consensus.
 
-If this pipeline did the basecalling, match `--dorado_model`. Otherwise read the
-model straight out of the reads — dorado stamps it into every fastq header,
-which is more dependable than the run's summary or report files:
+So the pipeline works the model out rather than making you supply it:
+
+| Input | Where the model comes from |
+|---|---|
+| Already basecalled | Read from the input reads' own headers (`basecall_model_version_id=...`), which MinKNOW and dorado stamp into every record. |
+| Raw signal | Taken from `--dorado_model`, since the pipeline is choosing it. |
+| `--medaka_model` given | That value, verbatim. It overrides both of the above. |
+
+The detected **basecaller** name is what gets handed to medaka, suffixed with
+`:consensus` (e.g. `dna_r10.4.1_e8.2_400bps_hac@v5.2.0:consensus`), and medaka
+maps it to its own model through its internal table. That mapping is a lookup,
+not a string transformation, which is why the pipeline does not try to build the
+medaka name itself — for several real models the obvious transformation is
+wrong:
+
+| Basecaller model | Actual medaka model | Transforming the string would give |
+|---|---|---|
+| `dna_r10.4.1_e8.2_400bps_hac@v5.2.0` | `r1041_e82_400bps_hac_v5.2.0` | *(correct by luck)* |
+| `dna_r10.4.1_e8.2_400bps_hac@v3.5.1` | `r1041_e82_400bps_hac_g615` | `..._hac_v3.5.1` ✗ |
+| `dna_r10.4.1_e8.2_5khz_400bps_hac@v4.2.0` | `r1041_e82_400bps_hac_v4.2.0` | `..._5khz_400bps_hac_v4.2.0` ✗ |
+| `dna_r10.4.1_e8.2_400bps_hac` *(unversioned)* | `r1041_e82_400bps_hac_g632` | `..._400bps_hac` ✗ |
+
+The resolved choice is printed once at startup (`medaka model: ...`) and again
+per sample in each medaka task's log, so it is always on the record.
+
+**Why not just let medaka auto-detect?** `medaka_consensus` does do its own
+detection when `-m` is omitted — but it inspects the reads *it* is given, which
+by that point have been through porechop, chopper and cutadapt, none of which
+promise to preserve header comments. When its detection finds nothing it falls
+back to its built-in default with only a warning, and that default is currently
+`r1041_e82_400bps_sup_v5.2.0` — a **sup** model. On hac reads that is exactly
+the silent tier mismatch described above. Reading the model from the untouched
+input instead, and passing `-m` explicitly, removes that failure mode.
+
+#### Checking or overriding it yourself
+
+To see what your reads say:
 
 ```bash
 zcat "$(find /path/to/run -name '*.fastq.gz' | head -1)" \
   | head -1 | tr ' ' '\n' | grep -i model
-# basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.0.0
+# basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.2.0
 ```
 
-Note the tier (`fast` / `hac` / `sup`). **MinKNOW's live basecalling commonly
-defaults to `hac`**, because `sup` is several times slower and often cannot keep
-pace with the sequencer in real time — so unless sup was selected deliberately,
-expect `hac`.
-
-Translate dorado's name into medaka's mechanically — drop `dna_`, strip the dots
-from the chemistry fields, turn `@v` into `_v`:
+Note the tier. **MinKNOW's live basecalling commonly defaults to `hac`**,
+because `sup` is several times slower and often cannot keep pace with the
+sequencer in real time — so unless sup was selected deliberately, expect `hac`.
 
 ```
-dorado:  dna_r10.4.1_e8.2_400bps_hac@v5.0.0
-medaka:      r1041_e82_400bps_hac_v5.0.0
-```
-
-```
-r1041_e82_400bps_sup_v5.0.0
+r1041_e82_400bps_hac_v5.2.0
  |     |    |      |    `-- model version
  |     |    |      `------- accuracy tier: fast | hac | sup
  |     |    `-------------- translocation speed
@@ -286,17 +313,19 @@ r1041_e82_400bps_sup_v5.0.0
  `------------------------- pore / flow cell (R10.4.1)
 ```
 
-Every component has to match, not just the tier. Then confirm your installed
-medaka actually ships it:
+`--medaka_model` overrides the automatic choice. It takes either a medaka model
+name (`r1041_e82_400bps_hac_v5.2.0` — `medaka tools list_models` lists the valid
+ones) or a basecaller model name with a `:consensus` suffix. You need it when:
 
-```bash
-medaka tools list_models
-```
-
-That list is the ground truth — medaka does not carry a model for every dorado
-release, and the set differs between medaka versions. If your exact version is
-missing, take the nearest entry with the **same chemistry and the same tier**;
-matching the tier matters more than matching the version digits.
+- the reads carry no model tag, or a basecaller model newer than your installed
+  medaka knows — the run fails with medaka's own "not a recognised basecaller
+  model" error rather than guessing, so the fix is to name a model explicitly;
+- the reads were basecalled with a `fast` model — medaka does not support those
+  at all, and says so. Re-basecall with `hac` or `sup`;
+- `--dorado_model` is one of dorado's `fast`/`hac`/`sup` shorthands, which leave
+  dorado to pick a model at runtime and so give the pipeline nothing to map.
+  It stops at startup and tells you to use a full model name or set
+  `--medaka_model`.
 
 ### Optional
 
@@ -304,13 +333,14 @@ matching the tier matters more than matching the version digits.
 |---|---|---|---|
 | `--outdir` | `results` | — | Where published outputs land. |
 | `--sample_config` | `null` | — | Path to a `.toml` file bundling the per-amplicon settings, see [below](#configuration-file---sample_config). |
+| `--medaka_model` | *(auto)* | — | Overrides the automatically chosen polishing model — see [How the medaka model is chosen](#how-the-medaka-model-is-chosen). |
 | `--samplesheet` | `null` | — | CSV (`barcode,sample_id`) renaming sample ids. |
 | `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx; the medaka consensus in `07_medaka/` is then the final output. |
 | `--threads` | `4` | — | CPUs per process (also `process.cpus`). Every multithreaded tool in the pipeline is wired to this. |
 | **Basecalling / demux** | | | |
 | `--barcode_kit` | `SQK-NBD114-24` | `kit` | Full ONT kit name for `dorado demux --kit-name`. Only used when the input is not already split per sample. |
 | `--dorado_path` | `dorado` | — | Path to the Dorado binary, if not on `PATH`. |
-| `--dorado_model` | `sup` | — | Dorado shorthand (`fast`/`hac`/`sup`) or a full model name. Only used when basecalling actually runs, and must correspond to `--medaka_model`. |
+| `--dorado_model` | `dna_r10.4.1_e8.2_400bps_hac@v5.2.0` | — | Basecalling model, used only when basecalling actually runs. A **full** model name by default rather than a `fast`/`hac`/`sup` shorthand, so the matching medaka model can be looked up; a shorthand leaves dorado to choose at runtime, and then `--medaka_model` must be set too. This default matches what MinKNOW's live basecalling produces on R10.4.1/E8.2, so a re-basecalled run stays consistent with the rest of the dataset — swap in the `sup` equivalent for offline basecalling if the GPU time is there. |
 | `--dorado_device` | `auto` | — | e.g. `cuda:all` to pin a GPU, or `cpu`. CPU basecalling of a full run takes days. |
 | **Primers** | | | |
 | `--primer_fwd_seq` | `TTAAGTCCCTGCCCTTTGTA` | `fwd_seq` | Forward primer, 5'→3'. Searched at the read's 5' end (cutadapt `-g`). |
@@ -412,7 +442,6 @@ RUN_ID=ITS_20260713_run1
 nextflow run main.nf \
   --input_dir     "/mnt/d/nanopore_raw_data/ampliconrun20260713" \
   --outdir        "$HOME/analysis/ONT-amplicon/${RUN_ID}/results" \
-  --medaka_model  r1041_e82_400bps_sup_v5.0.0 \
   --sample_config assets/sample_config.example.toml \
   -work-dir       "$HOME/nf-work/${RUN_ID}" \
   -name           "${RUN_ID}" \
@@ -497,6 +526,9 @@ rather than aborting the run.
   produces no `barcodeNN` files and fails on its missing output. A single-sample
   path would need a flag to distinguish "not barcoded" from "not yet
   demultiplexed"; it isn't implemented.
+- **A `fast`-basecalled run cannot be polished.** medaka does not ship models
+  for `fast` basecalls and refuses them outright. Re-basecall with `hac` or
+  `sup` — there is no workaround at the polishing step.
 - **A sample can legitimately yield no output.** Zero reads surviving primer
   trimming drops the sample with a warning; `grep -i warning` in the Nextflow
   console output or `.command.err` to find these. Likewise, racon skips a round

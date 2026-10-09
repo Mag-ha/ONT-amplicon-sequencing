@@ -139,6 +139,54 @@ def detectBarcodeDirs(fastqDir) {
     return findSampleSubdirs(fastqDir.toFile()).collect { file(it.toString()) }
 }
 
+// MinKNOW and dorado stamp the basecalling model into every read header:
+//   @<uuid> runid=... basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.2.0 ...
+// (some MinKNOW versions write a bare model_version_id= instead). Read it from
+// the ORIGINAL input reads here, rather than leaving medaka to sniff the
+// processed ones: porechop/chopper/cutadapt make no promise to preserve header
+// comments, and when medaka's own --auto_model finds nothing it falls back to
+// its built-in default -- currently a *sup* model -- with only a warning. That
+// is exactly the silent tier mismatch this detection exists to prevent.
+def detectBasecallModel(fastqDir) {
+    def candidates = []
+    fastqDir.toFile().eachFileRecurse { f ->
+        if (f.isFile() && f.name ==~ /.*\.(fastq|fastq\.gz)$/) {
+            candidates << f
+        }
+    }
+    if (candidates.isEmpty()) {
+        return null
+    }
+    def fq = candidates.sort { it.name }.first()
+
+    def model = null
+    try {
+        def raw = fq.name.endsWith('.gz') \
+            ? new java.util.zip.GZIPInputStream(new FileInputStream(fq)) \
+            : new FileInputStream(fq)
+        def reader = new BufferedReader(new InputStreamReader(raw))
+        // 100 records = 400 lines, matching medaka's own search depth.
+        for (int i = 0; i < 400; i++) {
+            def line = reader.readLine()
+            if (line == null) {
+                break
+            }
+            if (!line.startsWith('@')) {
+                continue
+            }
+            def m = (line =~ /(?:basecall_)?model_version_id=(\S+)/)
+            if (m.find()) {
+                model = m.group(1)
+                break
+            }
+        }
+        reader.close()
+    } catch (Exception e) {
+        return null
+    }
+    return model
+}
+
 // Minimal TOML reader for --sample_config: flat key = value pairs, [section]
 // headers used only for readability (ignored -- all keys land in one flat
 // map), '#' comments (full-line or trailing), double-quoted strings, and
@@ -192,10 +240,6 @@ workflow {
     if (!params.input_dir) {
         error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/, or a parent folder containing it)"
     }
-    if (!params.medaka_model) {
-        error "Missing required parameter --medaka_model. It must match the model the reads were basecalled with: read it from any fastq header (basecall_model_version_id=...), translating dorado's dna_r10.4.1_e8.2_400bps_hac@v5.0.0 to medaka's r1041_e82_400bps_hac_v5.0.0, and check it against `medaka tools list_models`. See the README."
-    }
-
     // ---- 1. Basecall (if needed) + gather + demultiplex -------------------
     // An existing basecall always wins: raw signal is only looked for when
     // --input_dir holds no fastq at all, so a MinKNOW run that wrote both
@@ -208,6 +252,42 @@ workflow {
     }
 
     barcodeDirs = ch_fastq_dir ? detectBarcodeDirs(ch_fastq_dir) : []
+
+    // ---- Which medaka model to polish with --------------------------------
+    // medaka's -m takes either one of its own model names, or a BASECALLER
+    // model name suffixed with ':consensus', which it maps through its own
+    // authoritative table (medaka.options.basecaller_models). Always hand it
+    // the basecaller name where we know it and let medaka do the mapping: the
+    // correspondence is a lookup, not a string transformation, so deriving the
+    // medaka name ourselves would be wrong for several real models --
+    // dna_r10.4.1_e8.2_400bps_hac@v3.5.1 maps to r1041_e82_400bps_hac_g615,
+    // and dna_r10.4.1_e8.2_5khz_400bps_hac@v4.2.0 to r1041_e82_400bps_hac_v4.2.0.
+    if (params.medaka_model) {
+        medakaModel = params.medaka_model
+        log.info "medaka model: '${medakaModel}' (from --medaka_model)"
+    }
+    else if (ch_fastq_dir) {
+        detectedModel = detectBasecallModel(ch_fastq_dir)
+        if (!detectedModel) {
+            error "Could not read the basecalling model from the reads in ${ch_fastq_dir}.\n" +
+                "Expected a 'basecall_model_version_id=...' entry in the fastq headers, which MinKNOW and dorado normally write.\n" +
+                "Pass the model explicitly instead: --medaka_model <medaka model name>, e.g. 'r1041_e82_400bps_hac_v5.2.0', or the basecaller model with a ':consensus' suffix. `medaka tools list_models` lists the valid medaka names."
+        }
+        medakaModel = "${detectedModel}:consensus"
+        log.info "medaka model: auto-detected basecaller '${detectedModel}' from the read headers; medaka will map it to its matching consensus model"
+    }
+    else {
+        // Basecalling path: we choose the model, so we already know it -- but
+        // only if --dorado_model is a full model name. dorado also accepts the
+        // 'fast'/'hac'/'sup' shorthand and picks a model itself at runtime,
+        // which leaves nothing to map here.
+        if (params.dorado_model.toString() ==~ /(?i)(fast|hac|sup)/) {
+            error "--dorado_model is the shorthand '${params.dorado_model}', so the matching medaka model can't be determined before basecalling runs.\n" +
+                "Either give --dorado_model a full model name (e.g. 'dna_r10.4.1_e8.2_400bps_hac@v5.2.0'), or set --medaka_model explicitly."
+        }
+        medakaModel = "${params.dorado_model}:consensus"
+        log.info "medaka model: derived from --dorado_model '${params.dorado_model}'; medaka will map it to its matching consensus model"
+    }
 
     if (barcodeDirs) {
         // Already split into per-barcode subfolders by MinKNOW -- just
@@ -322,7 +402,7 @@ workflow {
     ch_racon1    = RACON_POLISH_1(ch_to_polish, 1).fasta.join(ch_trimmed)  // tuple(meta, fasta, reads)
     ch_racon2    = RACON_POLISH_2(ch_racon1, 2).fasta.join(ch_trimmed)     // tuple(meta, fasta, reads)
 
-    ch_medaka_out = MEDAKA_POLISH(ch_racon2).fasta   // tuple(meta, fasta)
+    ch_medaka_out = MEDAKA_POLISH(ch_racon2, medakaModel).fasta   // tuple(meta, fasta)
 
     // ---- 8. ITSx (ITS amplicons only) -------------------------------------
     // The medaka consensus is already primer-free and correctly oriented, so
