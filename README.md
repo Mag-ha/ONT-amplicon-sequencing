@@ -21,7 +21,9 @@ ribosomal regions.
 primer pair (partial SSU – ITS1 – 5.8S – ITS2 – partial LSU, ~1000–2000 bp) and
 the `SQK-NBD114-24` barcoding kit. None of that is baked in: amplicon length,
 primers, barcoding kit, and whether ITSx runs at all are configurable per run,
-either through a single `.toml` file or individual CLI flags.
+either through a single
+[`--sample_config` `.toml` file](#configuration-file---sample_config) or
+[individual CLI flags](#parameters).
 
 ---
 
