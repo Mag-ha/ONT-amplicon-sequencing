@@ -164,23 +164,23 @@ def detectBasecallModel(fastqDir) {
         def raw = fq.name.endsWith('.gz') \
             ? new java.util.zip.GZIPInputStream(new FileInputStream(fq)) \
             : new FileInputStream(fq)
-        def reader = new BufferedReader(new InputStreamReader(raw))
-        // 100 records = 400 lines, matching medaka's own search depth.
-        for (int i = 0; i < 400; i++) {
-            def line = reader.readLine()
-            if (line == null) {
-                break
-            }
-            if (!line.startsWith('@')) {
-                continue
-            }
-            def m = (line =~ /(?:basecall_)?model_version_id=(\S+)/)
-            if (m.find()) {
-                model = m.group(1)
-                break
-            }
+        // Bounded read rather than a line-by-line scan: Nextflow's strict
+        // syntax has no C-style for loop, and the tag lives in the read
+        // headers anyway -- 256 KB covers far more than the first 100 records
+        // medaka itself searches.
+        def limit = 262144
+        def bytes = raw.readNBytes(limit)
+        raw.close()
+        def lines = new String(bytes, 'UTF-8').readLines()
+        // A full buffer means the last line was probably cut mid-record.
+        if (bytes.length >= limit && lines.size() > 1) {
+            lines = lines[0..-2]
         }
-        reader.close()
+        def hit = lines.find { it.startsWith('@') && it =~ /(?:basecall_)?model_version_id=/ }
+        if (hit) {
+            def m = (hit =~ /(?:basecall_)?model_version_id=(\S+)/)
+            model = m.find() ? m.group(1) : null
+        }
     } catch (Exception e) {
         return null
     }

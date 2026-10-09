@@ -459,6 +459,21 @@ nextflow run main.nf \
 a failure or a parameter tweak cheap. It is matched on the work directory, so
 keep `-work-dir` consistent between attempts at the same run.
 
+### Checking it compiles first
+
+After pulling changes, or editing anything under `modules/`, a syntax check
+costs a second and saves a failed launch:
+
+```bash
+nextflow lint .
+```
+
+It parses every `.nf` against Nextflow's strict syntax and reports errors with
+line and column. Errors must be fixed; the warnings it also prints (unused
+closure parameters, implicit `it`) are style only and safe to ignore. Note that
+the strict syntax is narrower than plain Groovy — C-style `for (int i = 0; ...)`
+loops, for instance, are rejected.
+
 ---
 
 ## Outputs
