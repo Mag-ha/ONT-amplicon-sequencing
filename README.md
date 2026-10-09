@@ -141,7 +141,8 @@ model Dorado uses also determines the polishing model, so the two stay in step
 
 Tools used, all installed via conda: `nanoplot`, `porechop_abi`, `chopper`,
 `seqkit`, `minimap2`, `miniasm`, `spoa`, `racon`, `medaka`, `cutadapt`, `ITSx`,
-`multiqc`.
+`multiqc`, and `samtools` (only to convert Dorado's BAM output to fastq on the
+basecalling path).
 
 ### WSL2 setup
 
@@ -367,7 +368,7 @@ You need it when:
 | `--barcode_kit` | `SQK-NBD114-24` | `kit` | Full ONT kit name for `dorado demux --kit-name`. Only used when the input is not already split per sample. |
 | `--dorado_path` | `dorado` | — | Path to the Dorado binary, if not on `PATH`. |
 | `--dorado_model` | `dna_r10.4.1_e8.2_400bps_hac@v5.2.0` | — | Basecalling model, used only when basecalling actually runs. A **full** model name by default rather than a `fast`/`hac`/`sup` shorthand, so the matching medaka model can be looked up; a shorthand leaves dorado to choose at runtime, and then `--medaka_model` must be set too. This default matches what MinKNOW's live basecalling produces on R10.4.1/E8.2, so a re-basecalled run stays consistent with the rest of the dataset — swap in the `sup` equivalent for offline basecalling if the GPU time is there. |
-| `--dorado_device` | `auto` | — | e.g. `cuda:all` to pin a GPU, or `cpu`. CPU basecalling of a full run takes days. |
+| `--dorado_device` | `null` | — | Left unset, `--device` is not passed and Dorado uses its own default (multi-GPU `cuda:all`). Set it to pick specific GPUs (`cuda:0,2`) or to force `cpu` — CPU basecalling of a full run takes days. |
 | `--qcat_min_score` | `60` | — | Only read by the unused qcat fallback module (see [caveats](#scope-and-known-caveats)); irrelevant unless you swap it in. |
 | **Primers** | | | |
 | `--primer_fwd_seq` | `TTAAGTCCCTGCCCTTTGTA` | `fwd_seq` | Forward primer, 5'→3'. Searched at the read's 5' end (cutadapt `-g`). |
@@ -657,11 +658,22 @@ rm -rf .nextflow .nextflow.log*   # frees your run names for reuse
   `porechop_abi` fork.
 - **Dorado flags are worth confirming once** against your installed version
   (`dorado basecaller --help`, `dorado demux --help`) — Dorado's CLI has moved
-  between releases. The demux path also extracts the `barcodeNN` id from
-  Dorado's output filenames by regex, which handles its usual
-  `<kit>_barcodeNN.fastq` naming; check it against a real run the first time.
-  Both paths are only exercised when the input is not already basecalled or
-  already split per sample, so they see less use than the rest of the pipeline.
+  between releases, and these two processes only run when the input is not
+  already basecalled or not already split per sample, so they see far less use
+  than the rest of the pipeline.
+  - **Basecalling** follows what Dorado's own documentation shows:
+    `dorado basecaller <model> <reads>` writing BAM to stdout, converted to
+    fastq with `samtools fastq`. `--device` is passed only if
+    `--dorado_device` is set, since Dorado already defaults to `cuda:all`.
+  - **Read trimming is not controlled explicitly**, and this matters on the
+    basecalling path: Dorado can trim adapters and primers itself, and its
+    documentation warns that trimming primers breaks later demultiplexing.
+    Basecalling here is always followed by `dorado demux`, so if your Dorado
+    version trims by default, check whether barcodes still classify — and if
+    not, add its no-trim flag to `modules/local/dorado_basecall.nf`.
+  - **Demux** extracts the `barcodeNN` id from Dorado's output filenames by
+    regex, which handles its usual `<kit>_barcodeNN.fastq` naming; check it
+    against a real run the first time.
 - **`modules/local/qcat_demux.nf` is kept as a fallback** for environments where
   Dorado cannot be installed (qcat is on Bioconda, needs no external binary).
   It is not exercised by any run, so treat it as untested.
