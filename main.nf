@@ -21,14 +21,33 @@ include { CUTADAPT_TRIM   } from './modules/local/cutadapt_trim.nf'
 include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
 include { MULTIQC         } from './modules/local/multiqc.nf'
 
+// MinKNOW's own output folders. These sit as siblings inside a run directory
+// and denote read CLASSES, not samples, so they must never be mistaken for
+// per-sample subfolders: in a non-barcoded run both fastq_pass/ and
+// fastq_fail/ hold fastq files directly, and without this list a run folder
+// passed as --input_dir would be read as two samples called "fastq_pass" and
+// "fastq_fail" -- silently analysing the failed reads as if they were a
+// sample. "unclassified" is the fixed name ONT tools give reads that couldn't
+// be assigned to a barcode.
+def reservedDirNames() {
+    return [
+        'unclassified',
+        'fastq_pass', 'fastq_fail', 'fastq_skip',
+        'bam_pass',   'bam_fail',   'bam_skip',
+        'pod5',       'pod5_pass',  'pod5_fail',  'pod5_skip',
+        'fast5',      'fast5_pass', 'fast5_fail', 'fast5_skip',
+        'other_reports',
+    ]
+}
+
 // A "sample subfolder" is any directory -- whatever it's named, no naming
-// convention assumed -- that directly contains fastq(.gz) files, other than
-// one literally named "unclassified" (the fixed name ONT tools use for
-// reads that couldn't be assigned to a barcode).
+// convention assumed -- that directly contains fastq(.gz) files, except for
+// MinKNOW's own read-class folders (see reservedDirNames above).
 def findSampleSubdirs(java.io.File dirFile) {
+    def reserved = reservedDirNames()
     def subdirs = dirFile.listFiles()?.findAll { candidate ->
         candidate.isDirectory() &&
-        candidate.name.toLowerCase() != 'unclassified' &&
+        !(candidate.name.toLowerCase() in reserved) &&
         candidate.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
     } ?: []
     return subdirs.sort { it.name }
@@ -46,6 +65,14 @@ def findFastqDir(String input_dir) {
         error "--input_dir does not exist: ${input_dir}"
     }
     def baseFile = base.toFile()
+
+    // A direct fastq_pass child settles it: --input_dir is a MinKNOW run
+    // folder, so descend into fastq_pass rather than looking at what else is
+    // lying around next to it (fastq_fail/, pod5_pass/, other_reports/ ...).
+    def directPass = baseFile.listFiles()?.find { it.isDirectory() && it.name == 'fastq_pass' }
+    if (directPass) {
+        return file(directPass.toString())
+    }
 
     def hasFastqDirectly = baseFile.listFiles()?.any { it.name ==~ /.*\.(fastq|fastq\.gz)$/ }
     def hasSampleSubdirs = !findSampleSubdirs(baseFile).isEmpty()

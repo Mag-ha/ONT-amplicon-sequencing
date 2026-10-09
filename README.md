@@ -167,15 +167,19 @@ The run directory. It can be:
 
 Resolution happens in this order, and the first match wins:
 
-1. `--input_dir` itself holds fastq files → use it directly.
-2. `--input_dir` holds subfolders that directly contain fastq files → treat each
-   subfolder as one sample.
-3. a single `fastq_pass` directory exists somewhere underneath → use it.
-4. raw signal exists somewhere underneath → basecall it.
+1. `--input_dir` has a `fastq_pass/` child → use that. This identifies it as a
+   MinKNOW run folder, so its siblings (`fastq_fail/`, `pod5_pass/`,
+   `other_reports/`, ...) are correctly left alone.
+2. `--input_dir` itself holds fastq files → use it directly.
+3. `--input_dir` holds subfolders that directly contain fastq files → each
+   subfolder is one sample.
+4. a single `fastq_pass` directory exists somewhere underneath → use it.
+   More than one → the pipeline stops and asks you to be specific.
+5. raw signal exists somewhere underneath → basecall it.
 
-Because of rule 2, if your run is **not** barcoded (so `fastq_pass/` and
-`fastq_fail/` both hold fastq files directly), point `--input_dir` at
-`fastq_pass/` itself rather than at its parent.
+MinKNOW's own read-class folder names are never mistaken for samples at step 3:
+`fastq_pass`/`fastq_fail`/`fastq_skip`, the `bam_*`, `pod5_*` and `fast5_*`
+equivalents, `other_reports`, and `unclassified`.
 
 ### Per-sample splitting
 
@@ -185,8 +189,10 @@ separate demux step — the pipeline just concatenates each subfolder's chunks a
 uses the **subfolder's own name** as the sample id. No naming convention is
 assumed: the subfolders do not have to be called `barcodeNN` or follow any
 pattern, and there is no fixed expectation of how many there are or how many
-fastq chunks each holds. The only name treated specially is a literal
-`unclassified` (case-insensitive), which is always excluded.
+fastq chunks each holds. The only names treated specially are MinKNOW's own
+read-class folders, listed above — matched case-insensitively and always
+excluded, so failed or unassigned reads are never analysed as if they were a
+sample.
 
 Only if the input directory is flat does the pipeline pool everything and run
 `dorado demux --kit-name <--barcode_kit>`, in which case sample ids come from
@@ -414,6 +420,12 @@ rather than aborting the run.
   Dorado cannot be installed (qcat is on Bioconda, needs no external binary).
   It is not wired into `main.nf`; swap it in place of `DORADO_DEMUX` if needed.
   Note qcat is deprecated upstream and does not know the newest kits.
+- **Non-barcoded runs are not supported.** The pipeline assumes one barcode per
+  sample. If a run was sequenced without a barcoding kit, the resolved input
+  directory is flat, so the pipeline pools it and calls `dorado demux`, which
+  produces no `barcodeNN` files and fails on its missing output. A single-sample
+  path would need a flag to distinguish "not barcoded" from "not yet
+  demultiplexed"; it isn't implemented.
 - **A sample can legitimately yield no output.** Zero reads surviving primer
   trimming drops the sample with a warning; `grep -i warning` in the Nextflow
   console output or `.command.err` to find these. Likewise, racon skips a round
