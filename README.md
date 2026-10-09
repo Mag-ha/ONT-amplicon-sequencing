@@ -262,9 +262,28 @@ So the pipeline works the model out rather than making you supply it:
 
 | Input | Where the model comes from |
 |---|---|
-| Already basecalled | Read from the input reads' own headers (`basecall_model_version_id=...`), which MinKNOW and dorado stamp into every record. |
+| Already basecalled | Read from the input reads' own headers — see the two conventions below. |
 | Raw signal | Taken from `--dorado_model`, since the pipeline is choosing it. |
 | `--medaka_model` given | That value, verbatim. It overrides both of the above. |
+
+Two header conventions are recognised, since which one you get depends on how
+the fastq was produced:
+
+```
+# MinKNOW / dorado fastq -- an explicit tag
+@<id> runid=... basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.2.0 ...
+
+# dorado BAM converted with `samtools fastq` -- a read group
+@<id> ... RG:Z:<run_id>_dna_r10.4.1_e8.2_400bps_hac@v5.2.0_<kit>_<barcode>
+```
+
+The tag is read off directly. In the read group the model is buried in an
+underscore-joined string and contains underscores itself, so there is no
+separator to split on — it is matched by its own shape (`dna_...@v<version>`)
+instead. One limitation follows from that: an **unversioned** model name in a
+read group (no `@v...`) cannot be isolated from the fields around it, so that
+case stops with an error asking for `--medaka_model`. The error prints the
+header it actually saw, which tells you which convention your run uses.
 
 The detected **basecaller** name is what gets handed to medaka, suffixed with
 `:consensus` (e.g. `dna_r10.4.1_e8.2_400bps_hac@v5.2.0:consensus`), and medaka
@@ -321,9 +340,9 @@ valid ones) **or** a basecaller model name with a `:consensus` suffix — one or
 the other, not both: a medaka name with `:consensus` appended is not recognised.
 You need it when:
 
-- the reads carry no model tag at all — the pipeline stops at startup
-  ("Could not read the basecalling model from the reads in ...") rather than
-  guessing;
+- the reads carry neither recognised form of the model — the pipeline stops at
+  startup ("Could not read the basecalling model from the reads in ..."),
+  printing the first header it saw, rather than guessing;
 - the reads name a basecaller model your installed medaka does not know, e.g.
   one newer than that medaka release — the medaka task fails with medaka's own
   "not a recognised basecaller model" error;

@@ -160,6 +160,7 @@ def detectBasecallModel(fastqDir) {
     def fq = candidates.sort { it.name }.first()
 
     def model = null
+    def firstHeader = null
     try {
         def raw = fq.name.endsWith('.gz') \
             ? new java.util.zip.GZIPInputStream(new FileInputStream(fq)) \
@@ -176,15 +177,40 @@ def detectBasecallModel(fastqDir) {
         if (bytes.length >= limit && lines.size() > 1) {
             lines = lines[0..-2]
         }
-        def hit = lines.find { it.startsWith('@') && it =~ /(?:basecall_)?model_version_id=/ }
-        if (hit) {
-            def m = (hit =~ /(?:basecall_)?model_version_id=(\S+)/)
+        def headers = lines.findAll { it.startsWith('@') }
+
+        // Preferred: MinKNOW/dorado's explicit tag, which holds the model on
+        // its own and can simply be read off.
+        //   @<id> runid=... basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.2.0 ...
+        def tagged = headers.find { it =~ /(?:basecall_)?model_version_id=/ }
+        if (tagged) {
+            def m = (tagged =~ /(?:basecall_)?model_version_id=(\S+)/)
             model = m.find() ? m.group(1) : null
+        }
+
+        // Otherwise a read group, as written when a dorado BAM is converted
+        // with `samtools fastq`:
+        //   @<id> ... RG:Z:<run_id>_dna_r10.4.1_e8.2_400bps_hac@v5.2.0_<kit>_<barcode>
+        // Here the model is buried in an underscore-joined string and contains
+        // underscores itself, so there is no separator to split on. Match the
+        // model's own shape instead -- medaka solves the same problem by
+        // substring-matching its table of known model names.
+        if (!model) {
+            model = headers.findResult { h ->
+                def m = (h =~ /(?:dna|rna)[A-Za-z0-9_.]*@v[0-9][0-9.]*/)
+                m.find() ? m.group() : null
+            }
+        }
+
+        // Keep the first header around so a failure can show what was actually
+        // there instead of just reporting nothing found.
+        if (!model && headers) {
+            firstHeader = headers.first()
         }
     } catch (Exception e) {
         return null
     }
-    return model
+    return [model: model, header: firstHeader]
 }
 
 // Minimal TOML reader for --sample_config: flat key = value pairs, [section]
@@ -267,14 +293,18 @@ workflow {
         log.info "medaka model: '${medakaModel}' (from --medaka_model)"
     }
     else if (ch_fastq_dir) {
-        detectedModel = detectBasecallModel(ch_fastq_dir)
-        if (!detectedModel) {
+        detected = detectBasecallModel(ch_fastq_dir)
+        if (!detected || !detected.model) {
+            seen = (detected && detected.header)
+                ? "The first read header found was:\n  ${detected.header}\n"
+                : "No read headers could be read at all.\n"
             error "Could not read the basecalling model from the reads in ${ch_fastq_dir}.\n" +
-                "Expected a 'basecall_model_version_id=...' entry in the fastq headers, which MinKNOW and dorado normally write.\n" +
-                "Pass the model explicitly instead: --medaka_model <medaka model name>, e.g. 'r1041_e82_400bps_hac_v5.2.0', or the basecaller model with a ':consensus' suffix. `medaka tools list_models` lists the valid medaka names."
+                seen +
+                "Two header conventions are recognised: a 'basecall_model_version_id=<model>' entry (MinKNOW/dorado fastq), or a model name of the form 'dna_..._hac@v5.2.0' anywhere in the header, which covers an 'RG:Z:<run_id>_<model>_<kit>_<barcode>' read group from a dorado BAM converted with `samtools fastq`. An unversioned model name (no '@v...') cannot be picked out of a read group, since it has no separator distinguishing it from the surrounding fields.\n" +
+                "Pass the model explicitly instead: --medaka_model <medaka model name>, e.g. 'r1041_e82_400bps_hac_v5.2.0' (`medaka tools list_models` lists them), or a basecaller model name with a ':consensus' suffix."
         }
-        medakaModel = "${detectedModel}:consensus"
-        log.info "medaka model: auto-detected basecaller '${detectedModel}' from the read headers; medaka will map it to its matching consensus model"
+        medakaModel = "${detected.model}:consensus"
+        log.info "medaka model: auto-detected basecaller '${detected.model}' from the read headers; medaka will map it to its matching consensus model"
     }
     else {
         // Basecalling path: we choose the model, so we already know it -- but
