@@ -1,1 +1,865 @@
-# ONT-ITS-amplicon-sequencing
+# ONT amplicon sequencing pipeline
+
+A Nextflow (DSL2) pipeline that turns an Oxford Nanopore amplicon run into one
+polished consensus sequence per sample.
+
+Point it at a MinKNOW run directory and it works out where to start:
+
+- **Reads already basecalled** (a `fastq_pass/` somewhere under `--input_dir`) —
+  the usual case — it starts from those. Existing basecalls are never redone.
+- **Raw signal only** (`.pod5`, or legacy `.fast5`, and no fastq anywhere) — it
+  basecalls with **Dorado** first. This is GPU work in practice: basecalling a
+  full run on CPU takes days, not hours, and under WSL2 it needs working CUDA
+  passthrough.
+
+From there: split reads per sample, QC, trim adapters, filter by length and
+quality, trim primers and normalise read orientation, build a consensus, polish
+it twice, and — for ITS amplicons — split the result into its individual
+ribosomal regions. Finally the reads are mapped back onto each finished
+consensus, giving an indexed BAM and a per-sample read-support table.
+
+**Default configuration** targets fungal ITS with the `V9G_ONT_F` / `LR5_ONT_R`
+primer pair (partial SSU – ITS1 – 5.8S – ITS2 – partial LSU, ~1000–2000 bp) and
+the `SQK-NBD114-24` barcoding kit. None of that is baked in: amplicon length,
+primers, barcoding kit, and whether ITSx runs at all are configurable per run,
+either through a single
+[`--sample_config` `.toml` file](#configuration-file---sample_config) or
+[individual CLI flags](#parameters).
+
+---
+
+## Quick start
+
+```bash
+nextflow run main.nf \
+  --input_dir /path/to/minknow_run_folder \
+  --outdir    results/myrun \
+  -name       myrun \
+  -resume
+```
+
+`--input_dir` is the only required parameter; everything else has a default
+(see [Parameters](#parameters)).
+
+In particular you do **not** have to name a polishing model: the pipeline reads
+the basecalling model out of your reads and derives the matching medaka model
+itself. See [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
+
+---
+
+## Pipeline
+
+```
+--input_dir
+  |
+  |-- basecalled fastq present?
+  |     yes -> use it as-is (never re-basecalled)
+  |     no  -> [00] dorado basecaller (pod5/fast5)
+  |
+  |-- reads already in per-sample subfolders?
+  |     yes -> concatenate each subfolder's chunks   (subfolder name = sample id)
+  |     no  -> [00] concatenate everything
+  |            [01] dorado demux                     (barcodeNN       = sample id)
+  v
+  ======================= per sample from here on =======================
+
+  [02] NanoPlot ............. pre-filter read QC
+  [03] porechop_abi ......... sequencing-adapter / barcode trim
+  [04] chopper .............. length + mean-quality filter
+  [05] cutadapt --revcomp ... primer trim AND read orientation
+  |                                    (must precede consensus building)
+  |-- how many reads survived?
+  |     0 reads ............................ sample dropped, with a warning
+  |     < min_reads_for_assembly ........... [06b] downsample -> spoa
+  |     >= min_reads_for_assembly .......... [06a] downsample -> miniasm
+  |                                            |-- >=1 contig -> use it
+  |                                            `--  0 contigs -> [06b] spoa
+  v
+  one draft consensus per sample
+  |
+       racon x2 ............. minimap2 remap each round, on all trimmed reads
+  [07] medaka ............... final consensus (model derived from the basecaller)
+  [08] ITSx ................. only when --region_type is ITS
+  [09] minimap2 + samtools .. map all trimmed reads back onto the consensus
+                              -> BAM + read support per sample
+       multiqc .............. aggregates NanoPlot, cutadapt and samtools reports
+```
+
+Numbers match the output subdirectories under `--outdir` (see
+[Outputs](#outputs)).
+
+### Three things worth understanding
+
+**Primer trimming happens on the reads, not on the finished consensus.**
+Nanopore reads come off the flow cell in both orientations (roughly 50/50), and
+`spoa`'s partial-order alignment assumes a single orientation — a mixed-strand
+pileup yields a *chimeric* consensus, in practice longer than any input read and
+with unrecognisable ends. `cutadapt --revcomp` writes every read out in
+canonical forward-primer-first orientation, and that is what makes the consensus
+step work at all; removing the primers while they are still intact on the reads
+is the secondary benefit. Reads where neither primer is found are discarded,
+because their orientation cannot be established — which means a sample can
+legitimately come out of this step with zero reads. Those are dropped with a
+warning rather than fed as empty files into the consensus steps.
+
+**Two consensus routes, one output.** `miniasm` is tried first for samples with
+enough depth; samples below `--min_reads_for_assembly`, and samples where
+miniasm still yields zero contigs, fall back to a direct `spoa` partial-order
+alignment. Either way exactly one draft per sample continues to polishing, so
+`06a_miniasm/` being empty for a sample is normal — check `06b_spoa/` for it.
+(Note that miniasm's own default minimum overlap span is 2000 bp, sized for
+genomes; the pipeline scales it to half of `--amplicon_min` instead, otherwise
+every overlap is filtered out and miniasm returns nothing for *every* sample.)
+
+**Basecalling only runs if it has to.** Dorado basecalling is invoked only when
+`--input_dir` contains raw signal (`.pod5`, or legacy `.fast5`) and **no**
+basecalled fastq anywhere underneath. A MinKNOW run that wrote both `pod5/` and
+`fastq_pass/` uses the existing fastq. Be aware this step is GPU work in
+practice — basecalling a full run on CPU takes days, not hours — so under WSL2
+you need working CUDA passthrough before pointing the pipeline at pod5. The
+model Dorado uses also determines the polishing model, so the two stay in step
+— see [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
+
+---
+
+## Requirements
+
+- **Nextflow** ≥ 23.10, and a Java 17+ runtime.
+- **Conda/Mamba** (Miniforge recommended) with the `bioconda` and `conda-forge`
+  channels configured. Each process declares its own `conda` directive, so
+  Nextflow builds one environment per tool automatically on first run — there is
+  no manual environment setup. Envs are cached in `.conda-envs/` inside the repo.
+  The first run is therefore slow; later runs reuse the cache.
+- **Dorado**, installed separately — it is *not* on Bioconda. Download a release
+  from <https://github.com/nanoporetech/dorado/releases>, unpack it, and either
+  put its `bin/` on `PATH` or pass `--dorado_path /path/to/dorado`. A CPU-only
+  build is sufficient for demultiplexing; basecalling wants a GPU, and fetches
+  the basecalling model on first use (or pre-fetch it with
+  `dorado download --model <name>`).
+  Dorado is only needed if the pipeline actually has to demultiplex or basecall —
+  a run whose reads MinKNOW already split per sample never calls it.
+- `ITSx` needs HMMER, which bioconda pulls in as a dependency.
+- **medaka downloads its consensus model** on first use, into `~/.medaka/`, so
+  the first polishing task of a new model needs network access.
+
+Tools used, all installed via conda: `nanoplot`, `porechop_abi`, `chopper`,
+`seqkit`, `minimap2`, `miniasm`, `spoa`, `racon`, `medaka`, `cutadapt`, `ITSx`,
+`multiqc` and `samtools`.
+
+### WSL2 setup
+
+```bash
+# Miniforge (conda + mamba)
+curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
+bash Miniforge3-Linux-x86_64.sh -b -p ~/miniforge3
+~/miniforge3/bin/conda init bash
+
+# Java + Nextflow
+sudo apt update && sudo apt install -y openjdk-17-jre-headless
+curl -s https://get.nextflow.io | bash
+sudo mv nextflow /usr/local/bin/
+
+conda config --add channels bioconda
+conda config --add channels conda-forge
+conda config --set channel_priority strict
+```
+
+Keep this repo **and** Nextflow's `work/` directory on the Linux filesystem
+(e.g. `~/projects/...`, `~/nf-work/...`), not under `/mnt/c/...` or `/mnt/d/...`.
+Nextflow does a great deal of small-file I/O and the WSL 9p bridge to Windows
+drives is slow enough to dominate the runtime. Reading the raw data from a
+Windows drive is fine — it is read once, sequentially.
+
+---
+
+## Library preparation
+
+`--library_prep` picks between two genuinely different routes. It is not a
+threshold — it changes where primers are trimmed and how the consensus is
+built, because the two preparations produce different kinds of reads.
+
+| | `ligation` (default) | `rapid` |
+|---|---|---|
+| Kits | `SQK-LSK*`, `SQK-NBD*` | `SQK-RAD*`, `SQK-RBK*` |
+| What the reads look like | One read spans the whole amplicon, both primers present | A transposase cuts the DNA at random positions, so reads are fragments of the amplicon and most carry **no** primer |
+| Length filter | `amplicon_min - length_pad` to `amplicon_max + length_pad` | `rapid_min_length` to `amplicon_max + length_pad` |
+| Primer trimming | On the **reads**, before consensus building | On the finished **consensus** (`07b_primer_trim/`) |
+| Read orientation | From the primers, via `cutadapt --revcomp` | Not needed — overlap assembly handles both strands itself |
+| Consensus | miniasm, falling back to spoa | miniasm only, **no spoa fallback** |
+| Reads per sample into consensus | `downsample_reads` (300) | `downsample_reads_rapid` (2000) |
+
+### Why rapid needs its own route
+
+Three of the ligation route's steps are actively wrong for fragmented reads:
+
+1. **The length filter** would reject almost everything. Fragments are shorter
+   than the amplicon by design, so an amplicon-sized lower bound is a
+   near-total filter.
+2. **Read-level primer trimming uses `--discard-untrimmed`**, which drops reads
+   where neither primer was found — which is most rapid reads. That is correct
+   for ligation (a read with no primer has no establishable orientation and
+   would poison a POA) and catastrophic for rapid.
+3. **spoa would produce nonsense.** Partial-order alignment assumes every input
+   covers the same locus. A POA of random fragments is not a worse consensus,
+   it is a meaningless one. So under rapid there is no spoa fallback: a sample
+   that will not assemble is reported and dropped instead.
+
+What makes the rapid route work is that **overlap assembly is orientation-
+agnostic**: `minimap2 -x ava-ont` finds reverse-complement overlaps natively,
+so miniasm reconstructs the amplicon from fragments on either strand. Primer
+orientation only ever mattered because of spoa.
+
+The trade-off is depth. A ligation read covers the whole amplicon on its own; a
+set of fragments only does so collectively, so rapid needs enough reads for the
+fragments to tile and overlap. Samples under `--min_reads_for_assembly` are
+dropped with a warning rather than fudged.
+
+### If you can choose
+
+Prefer **ligation** for amplicon consensus work. Keeping one read per amplicon
+is worth a great deal: orientation is free, the length window is a real quality
+filter, and a low-depth sample still gives a usable sequence. Rapid prep is
+supported here because the data exists, not because it is the better choice for
+this application.
+
+---
+
+## Input
+
+### `--input_dir` (required)
+
+The run directory. It can be:
+
+- the exact `fastq_pass/` folder, **or**
+- any parent above it — including the experiment folder MinKNOW created, with
+  its `<sample_id>/<run_id>/fastq_pass/` nesting, so you do not need to know the
+  exact nesting for a given run.
+- a folder of raw signal, or a run folder containing one — if there is no
+  basecalled fastq anywhere underneath, the pipeline looks for `.pod5`/`.fast5`
+  instead and basecalls with Dorado first. Where MinKNOW wrote both `pod5_pass/`
+  and `pod5_fail/`, the `_pass` set is used.
+
+Resolution happens in this order, and the first match wins:
+
+1. `--input_dir` has a `fastq_pass/` child → use that. This identifies it as a
+   MinKNOW run folder, so its siblings (`fastq_fail/`, `pod5_pass/`,
+   `other_reports/`, ...) are correctly left alone.
+2. `--input_dir` itself holds fastq files → use it directly.
+3. `--input_dir` holds subfolders that directly contain fastq files → each
+   subfolder is one sample.
+4. a single `fastq_pass` directory exists somewhere underneath → use it.
+   More than one → the pipeline stops and asks you to be specific.
+5. raw signal exists somewhere underneath → basecall it.
+
+MinKNOW's own read-class folder names are never mistaken for samples at step 3:
+`fastq_pass`/`fastq_fail`/`fastq_skip`, the `bam_*`, `pod5_*` and `fast5_*`
+equivalents, `other_reports`, and `unclassified`.
+
+### Per-sample splitting
+
+If the resolved input directory already contains per-sample subfolders — MinKNOW
+does this automatically when a barcoding kit is set for the run, even without a
+separate demux step — the pipeline just concatenates each subfolder's chunks and
+uses the **subfolder's own name** as the sample id. No naming convention is
+assumed: the subfolders do not have to be called `barcodeNN` or follow any
+pattern, and there is no fixed expectation of how many there are or how many
+fastq chunks each holds. The only names treated specially are MinKNOW's own
+read-class folders, listed above — matched case-insensitively and always
+excluded, so failed or unassigned reads are never analysed as if they were a
+sample.
+
+Only if the input directory is flat does the pipeline pool everything and run
+`dorado demux --kit-name <--barcode_kit>`, in which case sample ids come from
+Dorado's `barcodeNN` output names.
+
+### `--samplesheet` (optional)
+
+A CSV that renames sample ids to something readable. The `barcode` column must
+match **exactly** the id the pipeline actually used — the subfolder's own name if
+the reads were already split per sample, or Dorado's `barcodeNN` if it ran demux
+itself. Check the folder names under `results/02_qc/` if unsure. Unlisted ids
+keep their original name.
+
+```csv
+barcode,sample_id
+barcode01,SampleA
+barcode02,SampleB
+```
+
+---
+
+## Parameters
+
+`nextflow.config` is the source of truth; these tables mirror it. The handful
+that change per amplicon can also be set in one file — see
+[Configuration file](#configuration-file---sample_config) at the end of this
+section.
+
+### Required
+
+| Parameter | Description |
+|---|---|
+| `--input_dir` | Run directory — see [Input](#input). |
+
+That really is the only one — notably the polishing model is derived rather
+than requested, as described next.
+
+#### How the medaka model is chosen
+
+Medaka is not a general-purpose error corrector: it is a network trained on
+reads from one specific basecaller model, and what it learned is *that model's
+error profile* — which mistakes it makes, in which sequence contexts, how often.
+Given the wrong model it reads the pileup with the wrong priors, under-correcting
+errors it does not expect and "correcting" agreement it misreads as systematic
+bias. Nothing warns you: a mismatch shows up only as a quietly worse consensus.
+
+So the pipeline works the model out rather than making you supply it:
+
+| Input | Where the model comes from |
+|---|---|
+| Already basecalled | Read from the input reads' own headers — see the two conventions below. |
+| Raw signal | Taken from `--dorado_model`, since the pipeline is choosing it. |
+| `--medaka_model` given | That value, verbatim. It overrides both of the above. |
+
+Two header conventions are recognised, since which one you get depends on how
+the fastq was produced:
+
+```
+# MinKNOW / dorado fastq -- an explicit tag
+@<id> runid=... basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.2.0 ...
+
+# dorado BAM converted with `samtools fastq` -- a read group
+@<id> ... RG:Z:<run_id>_dna_r10.4.1_e8.2_400bps_hac@v5.2.0_<kit>_<barcode>
+```
+
+The tag is read off directly. In the read group the model is buried in an
+underscore-joined string and contains underscores itself, so there is no
+separator to split on — it is matched by its own shape (`dna_...@v<version>`)
+instead. One limitation follows from that: an **unversioned** model name in a
+read group (no `@v...`) cannot be isolated from the fields around it, so that
+case stops with an error asking for `--medaka_model`. The error prints the
+header it actually saw, which tells you which convention your run uses.
+
+The detected **basecaller** name is what gets handed to medaka, suffixed with
+`:consensus` (e.g. `dna_r10.4.1_e8.2_400bps_hac@v5.2.0:consensus`), and medaka
+maps it to its own model through its internal table. That mapping is a lookup,
+not a string transformation, which is why the pipeline does not try to build the
+medaka name itself — for several real models the obvious transformation is
+wrong:
+
+| Basecaller model | Actual medaka model | Transforming the string would give |
+|---|---|---|
+| `dna_r10.4.1_e8.2_400bps_hac@v5.2.0` | `r1041_e82_400bps_hac_v5.2.0` | *(correct by luck)* |
+| `dna_r10.4.1_e8.2_400bps_hac@v3.5.1` | `r1041_e82_400bps_hac_g615` | `..._hac_v3.5.1` ✗ |
+| `dna_r10.4.1_e8.2_5khz_400bps_hac@v4.2.0` | `r1041_e82_400bps_hac_v4.2.0` | `..._5khz_400bps_hac_v4.2.0` ✗ |
+| `dna_r10.4.1_e8.2_400bps_hac` *(unversioned)* | `r1041_e82_400bps_hac_g632` | `..._400bps_hac` ✗ |
+
+The resolved choice is printed once at startup (`medaka model: ...`) and again
+per sample in each medaka task's log, so it is always on the record.
+
+**Why not just let medaka auto-detect?** `medaka_consensus` does do its own
+detection when `-m` is omitted — but it inspects the reads *it* is given, which
+by that point have been through porechop, chopper and cutadapt, none of which
+promise to preserve header comments. When its detection finds nothing it falls
+back to its built-in default with only a warning, and that default is currently
+`r1041_e82_400bps_sup_v5.2.0` — a **sup** model. On hac reads that is exactly
+the silent tier mismatch described above. Reading the model from the untouched
+input instead, and passing `-m` explicitly, removes that failure mode.
+
+#### Checking or overriding it yourself
+
+To see what your reads say:
+
+```bash
+zcat "$(find /path/to/run -name '*.fastq.gz' | head -1)" \
+  | head -1 | tr ' ' '\n' | grep -i model
+# basecall_model_version_id=dna_r10.4.1_e8.2_400bps_hac@v5.2.0
+```
+
+Note the tier. **MinKNOW's live basecalling commonly defaults to `hac`**,
+because `sup` is several times slower and often cannot keep pace with the
+sequencer in real time — so unless sup was selected deliberately, expect `hac`.
+
+```
+r1041_e82_400bps_hac_v5.2.0
+ |     |    |      |    `-- model version
+ |     |    |      `------- accuracy tier: fast | hac | sup
+ |     |    `-------------- translocation speed
+ |     `------------------- kit chemistry (E8.2)
+ `------------------------- pore / flow cell (R10.4.1)
+```
+
+`--medaka_model` overrides the automatic choice. It takes **either** a medaka
+model name (`r1041_e82_400bps_hac_v5.2.0` — `medaka tools list_models` lists the
+valid ones) **or** a basecaller model name with a `:consensus` suffix — one or
+the other, not both: a medaka name with `:consensus` appended is not recognised.
+You need it when:
+
+- the reads carry neither recognised form of the model — the pipeline stops at
+  startup ("Could not read the basecalling model from the reads in ..."),
+  printing the first header it saw, rather than guessing;
+- the reads name a basecaller model your installed medaka does not know, e.g.
+  one newer than that medaka release — the medaka task fails with medaka's own
+  "not a recognised basecaller model" error;
+- the reads were basecalled with a `fast` model — medaka does not support those
+  at all, and says so. Re-basecall with `hac` or `sup`;
+- `--dorado_model` is one of dorado's `fast`/`hac`/`sup` shorthands, which leave
+  dorado to pick a model at runtime and so give the pipeline nothing to map.
+  It stops at startup and tells you to use a full model name or set
+  `--medaka_model`.
+
+### Optional
+
+| Parameter | Default | In TOML | Description |
+|---|---|---|---|
+| `--outdir` | `results` | — | Where published outputs land. |
+| `--sample_config` | `null` | — | Path to a `.toml` file bundling the per-amplicon settings, see [below](#configuration-file---sample_config). |
+| `--medaka_model` | `null` *(auto)* | — | Overrides the automatically derived polishing model — see [How the medaka model is chosen](#how-the-medaka-model-is-chosen). |
+| `--samplesheet` | `null` | — | CSV (`barcode,sample_id`) renaming sample ids. |
+| `--library_prep` | `ligation` | `prep` | `ligation` (SQK-LSK/NBD) or `rapid` (SQK-RAD/RBK) — see [Library preparation](#library-preparation). Changes the trimming and consensus route, not just a threshold. |
+| `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx; the medaka consensus in `07_medaka/` is then the final output. |
+| `--threads` | `4` | — | CPUs per process; `nextflow.config` sets `process.cpus` from it and each module passes `task.cpus` on. Passed to every tool that takes a thread count: NanoPlot, `dorado demux`, porechop_abi, chopper, seqkit, minimap2, racon, medaka, cutadapt and ITSx. `spoa`, the concatenation steps and MultiQC are not given one; Dorado *basecalling* throughput is governed by `--dorado_device` instead. |
+| **Basecalling / demux** | | | |
+| `--barcode_kit` | `SQK-NBD114-24` | `kit` | Full ONT kit name for `dorado demux --kit-name`. Only used when the input is not already split per sample. |
+| `--dorado_path` | `dorado` | — | Path to the Dorado binary, if not on `PATH`. |
+| `--dorado_model` | `dna_r10.4.1_e8.2_400bps_hac@v5.2.0` | — | Basecalling model, used only when basecalling actually runs. A **full** model name by default rather than a `fast`/`hac`/`sup` shorthand, so the matching medaka model can be looked up; a shorthand leaves dorado to choose at runtime, and then `--medaka_model` must be set too. This default matches what MinKNOW's live basecalling produces on R10.4.1/E8.2, so a re-basecalled run stays consistent with the rest of the dataset — swap in the `sup` equivalent for offline basecalling if the GPU time is there. |
+| `--dorado_device` | `null` | — | Left unset, `--device` is not passed and Dorado uses its own default (multi-GPU `cuda:all`). Set it to pick specific GPUs (`cuda:0,2`) or to force `cpu` — CPU basecalling of a full run takes days. |
+| `--qcat_min_score` | `60` | — | Only read by the unused qcat fallback module (see [caveats](#scope-and-known-caveats)); irrelevant unless you swap it in. |
+| **Primers** | | | |
+| `--primer_fwd_seq` | `TTAAGTCCCTGCCCTTTGTA` | `fwd_seq` | Forward primer, 5'→3'. Searched at the read's 5' end (cutadapt `-g`). |
+| `--primer_rev_seq` | `TCCTGAGGGAAACTTCG` | `rev_seq` | Reverse primer, 5'→3'. Its reverse complement is computed by the pipeline and searched at the 3' end (cutadapt `-a`) — enter the primer as ordered, not pre-reverse-complemented. |
+| `--primer_fwd_name` / `--primer_rev_name` | `V9G_ONT_F` / `LR5_ONT_R` | `fwd_name` / `rev_name` | Recorded for provenance only. No process reads them — they do not affect trimming and do not appear in any output. |
+| `--cutadapt_max_error_rate` | `0.15` | — | Error rate cutadapt tolerates in a primer match. |
+| `--primer_min_overlap` | `10` | — | Minimum bp of a primer that must match. Reads where *neither* primer matches are discarded, since their orientation cannot be established. |
+| **Filtering** | | | |
+| `--amplicon_min` / `--amplicon_max` | `1000` / `2000` | `length_min` / `length_max` | Expected amplicon size window. Drives chopper's length filter, and also scales miniasm's minimum overlap span. |
+| `--length_pad` | `100` | — | bp added on each side of that window before filtering, to tolerate residual adapter/barcode still present ahead of primer trimming. |
+| `--min_quality` | `10` | — | Minimum mean read quality (chopper `-q`). |
+| `--rapid_min_length` | `200` | — | **rapid only.** Replaces the amplicon-sized lower bound, since transposase fragments are legitimately shorter than the product. The upper bound still applies. |
+| **Consensus / polishing** | | | |
+| `--min_reads_for_assembly` | `20` | — | Below this read count a sample skips miniasm and goes straight to spoa. |
+| `--downsample_reads` | `300` | — | Cap on reads fed into consensus building per sample. Polishing still uses all trimmed reads. |
+| `--downsample_reads_rapid` | `2000` | — | **rapid only.** Replaces `--downsample_reads`. Assembling fragments needs more depth than a POA of full-length reads: every position has to be covered by enough overlapping pieces. |
+| `--consensus_primer_min_overlap` | `3` | — | **rapid only.** Minimum primer overlap when trimming the finished consensus rather than the reads — much lower than `--primer_min_overlap`, because an assembly often stops partway into the primer. |
+| **ITSx** | | | |
+| `--itsx_taxon` | `fungi` | — | ITSx `-t` profile. Only relevant when `--region_type` is `ITS`. |
+
+Racon polishing is fixed at **2 rounds** and is not configurable: Nextflow's
+strict syntax forbids calling a process from inside a Groovy loop or closure, so
+the rounds are written out as two explicit calls in `main.nf` rather than looped
+over a parameter.
+
+### Configuration file (`--sample_config`)
+
+The settings that genuinely change between amplicons and projects — length
+window, primers, region type, barcoding kit — can be bundled into one `.toml`
+file instead of being passed as separate flags. Copy
+`assets/sample_config.example.toml`, rename it per project, edit it, and pass it
+in:
+
+```bash
+nextflow run main.nf --sample_config my_16S_run.toml --input_dir ... --medaka_model ...
+```
+
+```toml
+[amplicon]
+length_min  = 1000
+length_max  = 2000
+region_type = "ITS"
+
+[primers]
+fwd_name = "V9G_ONT_F"
+fwd_seq  = "TTAAGTCCCTGCCCTTTGTA"
+rev_name = "LR5_ONT_R"
+rev_seq  = "TCCTGAGGGAAACTTCG"
+
+[barcoding]
+kit = "SQK-NBD114-24"
+prep = "ligation"          # or "rapid" for SQK-RAD* / SQK-RBK*
+```
+
+| TOML key      | Pipeline parameter  |
+|---------------|---------------------|
+| `length_min`  | `--amplicon_min`    |
+| `length_max`  | `--amplicon_max`    |
+| `region_type` | `--region_type`     |
+| `fwd_name`    | `--primer_fwd_name` |
+| `fwd_seq`     | `--primer_fwd_seq`  |
+| `rev_name`    | `--primer_rev_name` |
+| `rev_seq`     | `--primer_rev_seq`  |
+| `kit`         | `--barcode_kit`     |
+| `prep`        | `--library_prep`    |
+
+How it behaves:
+
+- **Every key is optional.** Anything left out keeps the default from
+  `nextflow.config`.
+- **The file wins over the CLI.** It is applied at the start of the workflow, so
+  a key present in the file overrides both the default *and* an equivalent
+  `--flag` passed on the same command line. Leave a key out of the file if you
+  want a one-off CLI override to take effect for that run.
+- **`[section]` headers are cosmetic.** The parser is a small hand-rolled one
+  written for exactly this flat schema — double-quoted strings, bare integers,
+  `#` comments (full-line or trailing). It is not a general-purpose TOML
+  implementation: no nested tables, arrays, or multi-line strings.
+
+---
+
+## Running
+
+### Naming the run
+
+Nextflow invents a random run name (`scruffy_hawking`) unless you give it one
+with `-name`. That name is not cosmetic here — it ends up in the FASTA headers
+of every final sequence (`>SampleA_myrun`), carries through into ITSx's
+`positions.txt`, and names the MultiQC report. Pass `-name` for anything you
+intend to keep.
+
+Nextflow requires a run name to **start with a letter**, so `20260910_ITS` is
+rejected; `ITS_20260910` works. A name can only be used once per work directory —
+reuse it only together with `-resume`.
+
+### A worked WSL2 example
+
+Raw data on a Windows drive, Nextflow's scratch `work/` on the Linux disk for
+speed, results published wherever you keep them:
+
+```bash
+RUN_ID=ITS_20260713_run1
+
+nextflow run main.nf \
+  --input_dir     "/mnt/d/nanopore_raw_data/ampliconrun20260713" \
+  --outdir        "$HOME/analysis/ONT-amplicon/${RUN_ID}/results" \
+  --sample_config assets/sample_config.example.toml \
+  -work-dir       "$HOME/nf-work/${RUN_ID}" \
+  -name           "${RUN_ID}" \
+  -resume
+```
+
+`-resume` reuses completed tasks from `-work-dir`, which makes re-running after
+a failure or a parameter tweak cheap. It is matched on the work directory, so
+keep `-work-dir` consistent between attempts at the same run.
+
+### Checking it compiles first
+
+After pulling changes, or editing anything under `modules/`, a syntax check
+costs a second and saves a failed launch:
+
+```bash
+nextflow lint .
+```
+
+It parses every `.nf` against Nextflow's strict syntax and reports errors with
+line and column. Errors must be fixed; the warnings it also prints (unused
+closure parameters, implicit `it`) are style only and safe to ignore. Note that
+the strict syntax is narrower than plain Groovy — C-style `for (int i = 0; ...)`
+loops, for instance, are rejected.
+
+---
+
+## Outputs
+
+Everything lands under `--outdir`, by pipeline stage. Stages marked
+*per sample* create one subfolder per sample id.
+
+| Directory | Contents |
+|---|---|
+| `00_basecall/` | `basecalled.fastq.gz` — only if the pipeline basecalled raw signal. |
+| `00_concat/` | `pooled.fastq.gz` — only if it had to pool a flat input before demux. |
+| `01_demux/` | Per-barcode fastq from `dorado demux`, under a `demux_out/` subfolder — only if it had to demultiplex. Unassigned reads land in an `*unclassified*.fastq` beside them. |
+| `02_qc/` *(per sample)* | NanoPlot, on the reads **before** trimming and filtering: `<sample>_NanoPlot-report.html`, `<sample>_NanoStats.txt`, and PNGs of the plots worth having for an amplicon (weighted read-length histogram, length-vs-quality KDE, yield by length). The non-weighted and log-transformed histograms, the dot-plot variant and the per-plot HTML copies are deleted — NanoPlot has no flag to suppress them. |
+| `03_trim_adapters/` *(per sample)* | `<sample>.porechop.fastq.gz` — sequencing adapters/barcodes removed. |
+| `04_length_filter/` *(per sample)* | `<sample>.filtered.fastq.gz` — inside the padded length window and above the quality floor. |
+| `05_primer_trim/` *(per sample)* | `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. |
+| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig. **Empty is normal**; that sample fell back to spoa. |
+| `06b_spoa/` *(per sample)* | `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
+| `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the final polished consensus, header `><sample>_<run name>`. **This is the final output when `--region_type` is not `ITS`**; it is already primer-free and correctly oriented, because both happened at the read level in stage 05. |
+| `07b_primer_trim/` *(per sample)* | **rapid only.** `<sample>.trimmed.fasta` — the consensus with primers removed and orientation settled, plus the cutadapt log. This is the finished sequence under rapid prep. |
+| `08_itsx/` *(per sample)* | ITSx results, see below. Only when `--region_type` is `ITS`. |
+| `09_mapping/` *(per sample)* | All trimmed reads mapped back onto that sample's finished consensus — see below. |
+| `09_mapping/consensus_read_support.tsv` | One row per sample: read support, coverage and mapping quality for the whole run in one table. |
+| `multiqc/` | `<run name>_multiqc_report.html` — NanoPlot, cutadapt and samtools stats for all samples side by side. |
+
+### `08_itsx/<sample>/`
+
+| File | Contents |
+|---|---|
+| `<sample>.ITSx.SSU.fasta` | partial SSU, individually |
+| `<sample>.ITSx.ITS1.fasta` | ITS1, individually |
+| `<sample>.ITSx.5_8S.fasta` | 5.8S, individually |
+| `<sample>.ITSx.ITS2.fasta` | ITS2, individually |
+| `<sample>.ITSx.LSU.fasta` | partial LSU, individually |
+| `<sample>.ITSx.fullITS.fasta` | ITS1 – 5.8S – ITS2 combined (ITSx's own "full" region) |
+| `<sample>.ITSx.SSU-LSU.fasta` | the complete amplicon, SSU through LSU — the whole medaka consensus |
+| `<sample>.ITSx.positions.txt` | ITSx's region coordinates, with the lengths of `fullITS` and `SSU-LSU` appended as `<name>\t<N> bp.` lines |
+
+Each FASTA holds one sequence, and its header names the region it contains
+(`>SampleA_ITS1`, `>SampleA_fullITS`, …).
+
+A region file is absent when ITSx did not detect that region — ITS amplicons
+carry only partial SSU/LSU, so those two in particular may be short or missing.
+ITSx reverse-complements its own extracted regions whenever a sequence matches
+its reference profiles on the opposite strand, so `SSU-LSU` is explicitly
+orientation-checked against one of ITSx's own outputs and reverse-complemented
+if needed — all files in the folder read in the same direction.
+
+A sample that produced no usable sequence upstream (e.g. near-zero reads at
+sequencing) gets a `<sample>.ITSx.skipped.txt` note instead of region files,
+rather than aborting the run.
+
+---
+
+### `09_mapping/<sample>/`
+
+All of the sample's primer-trimmed, oriented reads mapped back onto its own
+finished medaka consensus with `minimap2 -ax map-ont`, then sorted and indexed.
+
+| File | Contents |
+|---|---|
+| `<sample>.consensus.bam` + `.bam.bai` | Sorted, indexed alignments. The starting point for any further samtools work, or for loading into IGV/Tablet against the consensus FASTA in `07_medaka/`. |
+| `<sample>.coverage.tsv` | `samtools coverage`: consensus length, reads mapped, percent of bases covered, mean depth, mean base quality, mean MAPQ. |
+| `<sample>.depth.tsv.gz` | `samtools depth -a`: depth at every position, zero-depth positions included so gaps and weak ends are visible. |
+| `<sample>.flagstat.txt` | `samtools flagstat`: mapped / unmapped / secondary / supplementary record counts. |
+| `<sample>.samtools-stats.txt` | `samtools stats`: full summary, also what MultiQC reads. |
+| `<sample>.support.tsv` | This sample's single row of the run-wide table below. |
+| `<sample>.mapping.skipped.txt` | Written instead of the above when the consensus was empty, so one failed sample cannot abort the run. |
+
+**Why map against the final consensus rather than reuse an existing BAM?**
+The draft was built from at most `--downsample_reads` reads, and medaka's own
+internal BAM aligns reads against the *pre-medaka* draft. Neither answers "how
+many reads support the sequence I am about to report". This stage uses every
+trimmed read against the sequence that actually gets published.
+
+### Read support per sample
+
+`09_mapping/consensus_read_support.tsv` collects one row per sample:
+
+| Column | Meaning |
+|---|---|
+| `sample` | Sample id |
+| `consensus` | FASTA header of the consensus (`<sample>_<run name>`) |
+| `length_bp` | Consensus length |
+| `reads_total` | Reads offered to the mapping — every primer-trimmed read for the sample |
+| `reads_mapped` | Of those, how many aligned to the consensus |
+| `pct_mapped` | `reads_mapped` as a percentage of `reads_total` |
+| `pct_covered` | Percent of consensus bases with at least one read over them |
+| `mean_depth` | Mean read depth across the consensus |
+| `mean_mapq` | Mean mapping quality |
+
+Read counts come from flag-filtered record counts
+(`samtools view -c -F 0x900` and `-F 0x904`), not from `flagstat`'s "in total"
+line: minimap2 emits supplementary alignments, so that line is larger than the
+number of reads. Filtering out secondary (`0x100`) and supplementary (`0x800`)
+leaves exactly one record per read.
+
+What to look for:
+
+- **Low `pct_mapped`** — reads that survived primer trimming but do not fit the
+  consensus. A mixed sample, contamination, or a chimeric consensus.
+- **`pct_covered` well under 100** — the consensus has positions no read
+  supports; its ends are usually the weakest part.
+- **Low `mean_depth`** — few reads behind the sequence, so treat it with
+  caution regardless of how clean it looks.
+
+Samples that produced no consensus contribute no row, which is itself the
+signal that nothing came out of them.
+
+### Taking the BAM further
+
+The BAM is a normal sorted, indexed BAM, so anything samtools does is
+available. A few that fit this data:
+
+```bash
+cd results/<run>/09_mapping/<sample>
+
+# Depth at one region, and the deepest positions
+samtools depth -r "<consensus>:1-100" <sample>.consensus.bam
+zcat <sample>.depth.tsv.gz | sort -k3,3nr | head
+
+# Per-position pileup against the consensus
+samtools mpileup -f ../../07_medaka/<sample>/<sample>.medaka.fasta \
+  <sample>.consensus.bam | less
+
+# Reads that did NOT map, as fastq, to look at separately
+samtools fastq -f 4 <sample>.consensus.bam > unmapped.fastq
+
+# Only well-aligned reads (MAPQ >= 20), as a new BAM
+samtools view -b -q 20 -F 0x904 <sample>.consensus.bam > highmapq.bam
+samtools index highmapq.bam
+
+# Soft-clipping at the ends, which flags a consensus that over-ran its reads
+samtools view <sample>.consensus.bam | awk '{print $6}' | grep -c 'S'
+```
+
+---
+
+## Troubleshooting
+
+Messages you are likely to meet, and what each one means.
+
+### `nextflow lint .` reports an error, or a run dies with `Unexpected input: ...`
+
+The script does not compile, so nothing ran. Usually it means a pull landed
+half-applied or not at all — check you are actually up to date:
+
+```bash
+git status --short      # anything listed blocks a pull (see below)
+git log --oneline -1
+nextflow lint .
+```
+
+### `git pull`: "Your local changes to the following files would be overwritten by merge"
+
+A tracked file has been edited locally. `git pull` is all-or-nothing, so **no**
+commits are applied — you silently stay on the old code, which then fails in
+confusing ways. The usual culprit is editing
+`assets/sample_config.example.toml` in place. Keep your settings under a name
+of your own instead:
+
+```bash
+cp assets/sample_config.example.toml my_run.toml   # untracked, survives pulls
+git restore assets/sample_config.example.toml
+git pull origin <branch>
+```
+
+### Your `--sample_config` changes seem to do nothing
+
+Check the flag is actually being passed — without it the file is never read and
+every value silently comes from `nextflow.config`:
+
+```bash
+grep -n "sample_config" your_wrapper.sh
+```
+
+### `Run name ... has been already used`
+
+Nextflow refuses to reuse a run name unless you also pass `-resume`. Either use
+a new `-name`, add `-resume`, or clear the history (`rm -rf .nextflow
+.nextflow.log*`), which frees the old names for a clean re-run.
+
+### `Run name ... does not match pattern`
+
+Nextflow run names must start with a letter: `20260910_ITS` is rejected,
+`ITS_20260910` is fine.
+
+### `Could not read the basecalling model from the reads in ...`
+
+Neither recognised header convention was found. The message prints the first
+header it saw — compare it against the two forms under
+[How the medaka model is chosen](#how-the-medaka-model-is-chosen). Pass
+`--medaka_model` explicitly to proceed.
+
+### medaka: `not a recognised basecaller model`
+
+Your reads name a basecaller model your installed medaka does not know —
+typically one newer than that medaka release. Either update medaka or pass
+`--medaka_model` with a model it does ship (`medaka tools list_models`).
+
+### A sample's `06a_miniasm/<sample>.miniasm.fasta` is empty
+
+Expected. That sample took the spoa route; its draft is in
+`06b_spoa/<sample>.spoa.fasta` and it continues through polishing normally.
+
+### cutadapt discards almost every read
+
+Check `--library_prep`. On a rapid-prep run (`SQK-RAD*`, `SQK-RBK*`) left at the
+default `ligation`, the reads are fragments that carry no primer, and
+`--discard-untrimmed` drops them — see
+[Library preparation](#library-preparation). Set `--library_prep rapid`
+(or `prep = "rapid"` in your `.toml`).
+
+If the prep is genuinely ligation, compare read counts per stage to see whether
+the loss is length or primers:
+
+```bash
+seqkit stats -T 03_trim_adapters/<sample>/*.fastq.gz \
+                04_length_filter/<sample>/*.fastq.gz \
+                05_primer_trim/<sample>/*.fastq.gz
+grep -E "Reads with adapter|discarded as untrimmed" 05_primer_trim/<sample>/*.cutadapt.log
+```
+
+A big drop at `04_length_filter` is fragmentation; a near-100% "discarded as
+untrimmed" with reads surviving `04` points at primer sequences that do not
+match what was amplified — check that `--sample_config` is actually being
+passed and holds the right primers.
+
+### A sample has no output at all
+
+It most likely lost every read at primer trimming, which drops reads whose
+orientation cannot be established. The pipeline warns and carries on. Confirm
+in `05_primer_trim/<sample>/<sample>.cutadapt.log` — look at the "discarded as
+untrimmed" count. A sample at or near 100% discarded usually means the primer
+sequences in your config do not match what was actually amplified.
+
+### `No space left on device`
+
+Nextflow's work directory. See [Disk and re-running](#disk-and-re-running).
+
+---
+
+## Disk and re-running
+
+| What | Where | Safe to delete |
+|---|---|---|
+| Task scratch + resume cache | `-work-dir` (defaults to `./work`) | **Yes** — this is the bulk of it |
+| Run history + resume index | `.nextflow/`, `.nextflow.log*` in the launch directory | **Yes** — also frees used run names |
+| Published results | `--outdir` | Yes, but they are the deliverable |
+| Conda environments | `.conda-envs/` in the repo | **No** — rebuilding these is the slow first run |
+| medaka models | `~/.medaka/` | No |
+
+Published results are copies, not links (every `publishDir` uses
+`mode: 'copy'`), so deleting the work directory never breaks them.
+
+You do not need to delete anything to re-run from scratch — just omit
+`-resume`. Deleting is for reclaiming disk. For a full clean slate:
+
+```bash
+rm -rf "$HOME/nf-work"/*          # or ./work
+rm -rf .nextflow .nextflow.log*   # frees your run names for reuse
+```
+
+---
+
+## Scope and known caveats
+
+- **Out of scope by design:** chimera detection and taxonomic classification
+  (e.g. against UNITE). The pipeline stops at per-sample, ITSx-partitioned FASTA.
+- **`porechop` itself is unmaintained**; this pipeline uses the maintained
+  `porechop_abi` fork.
+- **Dorado flags are worth confirming once** against your installed version
+  (`dorado basecaller --help`, `dorado demux --help`) — Dorado's CLI has moved
+  between releases, and these two processes only run when the input is not
+  already basecalled or not already split per sample, so they see far less use
+  than the rest of the pipeline.
+  - **Basecalling** follows what Dorado's own documentation shows:
+    `dorado basecaller <model> <reads>` writing BAM to stdout, converted to
+    fastq with `samtools fastq`. `--device` is passed only if
+    `--dorado_device` is set, since Dorado already defaults to `cuda:all`.
+  - **Read trimming is not controlled explicitly**, and this matters on the
+    basecalling path: Dorado can trim adapters and primers itself, and its
+    documentation warns that trimming primers breaks later demultiplexing.
+    Basecalling here is always followed by `dorado demux`, so if your Dorado
+    version trims by default, check whether barcodes still classify — and if
+    not, add its no-trim flag to `modules/local/dorado_basecall.nf`.
+  - **Demux** extracts the `barcodeNN` id from Dorado's output filenames by
+    regex, which handles its usual `<kit>_barcodeNN.fastq` naming; check it
+    against a real run the first time.
+- **`modules/local/qcat_demux.nf` is kept as a fallback** for environments where
+  Dorado cannot be installed (qcat is on Bioconda, needs no external binary).
+  It is not exercised by any run, so treat it as untested.
+  It is not wired into `main.nf`; swap it in place of `DORADO_DEMUX` if needed.
+  Note qcat is deprecated upstream and does not know the newest kits.
+- **Non-barcoded runs are not supported.** The pipeline assumes one barcode per
+  sample. If a run was sequenced without a barcoding kit, the resolved input
+  directory is flat, so the pipeline pools it and calls `dorado demux`, which
+  produces no `barcodeNN` files and fails on its missing output. A single-sample
+  path would need a flag to distinguish "not barcoded" from "not yet
+  demultiplexed"; it isn't implemented.
+- **A `fast`-basecalled run cannot be polished.** medaka does not ship models
+  for `fast` basecalls and refuses them outright. Re-basecall with `hac` or
+  `sup` — there is no workaround at the polishing step.
+- **A sample can legitimately yield no output.** Zero reads surviving primer
+  trimming drops the sample with a warning; `grep -i warning` in the Nextflow
+  console output or `.command.err` to find these. Likewise, racon skips a round
+  rather than failing when a low-coverage draft has nothing to polish against,
+  so the unpolished draft reaches medaka — also logged as a warning.

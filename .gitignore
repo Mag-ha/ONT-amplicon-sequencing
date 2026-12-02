@@ -1,0 +1,6 @@
+work/
+results/
+.nextflow/
+.nextflow.log*
+.conda-envs/
+*.pid
