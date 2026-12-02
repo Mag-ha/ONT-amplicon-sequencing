@@ -172,6 +172,58 @@ Windows drive is fine — it is read once, sequentially.
 
 ---
 
+## Library preparation
+
+`--library_prep` picks between two genuinely different routes. It is not a
+threshold — it changes where primers are trimmed and how the consensus is
+built, because the two preparations produce different kinds of reads.
+
+| | `ligation` (default) | `rapid` |
+|---|---|---|
+| Kits | `SQK-LSK*`, `SQK-NBD*` | `SQK-RAD*`, `SQK-RBK*` |
+| What the reads look like | One read spans the whole amplicon, both primers present | A transposase cuts the DNA at random positions, so reads are fragments of the amplicon and most carry **no** primer |
+| Length filter | `amplicon_min - length_pad` to `amplicon_max + length_pad` | `rapid_min_length` to `amplicon_max + length_pad` |
+| Primer trimming | On the **reads**, before consensus building | On the finished **consensus** (`07b_primer_trim/`) |
+| Read orientation | From the primers, via `cutadapt --revcomp` | Not needed — overlap assembly handles both strands itself |
+| Consensus | miniasm, falling back to spoa | miniasm only, **no spoa fallback** |
+| Reads per sample into consensus | `downsample_reads` (300) | `downsample_reads_rapid` (2000) |
+
+### Why rapid needs its own route
+
+Three of the ligation route's steps are actively wrong for fragmented reads:
+
+1. **The length filter** would reject almost everything. Fragments are shorter
+   than the amplicon by design, so an amplicon-sized lower bound is a
+   near-total filter.
+2. **Read-level primer trimming uses `--discard-untrimmed`**, which drops reads
+   where neither primer was found — which is most rapid reads. That is correct
+   for ligation (a read with no primer has no establishable orientation and
+   would poison a POA) and catastrophic for rapid.
+3. **spoa would produce nonsense.** Partial-order alignment assumes every input
+   covers the same locus. A POA of random fragments is not a worse consensus,
+   it is a meaningless one. So under rapid there is no spoa fallback: a sample
+   that will not assemble is reported and dropped instead.
+
+What makes the rapid route work is that **overlap assembly is orientation-
+agnostic**: `minimap2 -x ava-ont` finds reverse-complement overlaps natively,
+so miniasm reconstructs the amplicon from fragments on either strand. Primer
+orientation only ever mattered because of spoa.
+
+The trade-off is depth. A ligation read covers the whole amplicon on its own; a
+set of fragments only does so collectively, so rapid needs enough reads for the
+fragments to tile and overlap. Samples under `--min_reads_for_assembly` are
+dropped with a warning rather than fudged.
+
+### If you can choose
+
+Prefer **ligation** for amplicon consensus work. Keeping one read per amplicon
+is worth a great deal: orientation is free, the length window is a real quality
+filter, and a low-depth sample still gives a usable sequence. Rapid prep is
+supported here because the data exists, not because it is the better choice for
+this application.
+
+---
+
 ## Input
 
 ### `--input_dir` (required)
@@ -364,6 +416,7 @@ You need it when:
 | `--sample_config` | `null` | — | Path to a `.toml` file bundling the per-amplicon settings, see [below](#configuration-file---sample_config). |
 | `--medaka_model` | `null` *(auto)* | — | Overrides the automatically derived polishing model — see [How the medaka model is chosen](#how-the-medaka-model-is-chosen). |
 | `--samplesheet` | `null` | — | CSV (`barcode,sample_id`) renaming sample ids. |
+| `--library_prep` | `ligation` | `prep` | `ligation` (SQK-LSK/NBD) or `rapid` (SQK-RAD/RBK) — see [Library preparation](#library-preparation). Changes the trimming and consensus route, not just a threshold. |
 | `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx; the medaka consensus in `07_medaka/` is then the final output. |
 | `--threads` | `4` | — | CPUs per process; `nextflow.config` sets `process.cpus` from it and each module passes `task.cpus` on. Passed to every tool that takes a thread count: NanoPlot, `dorado demux`, porechop_abi, chopper, seqkit, minimap2, racon, medaka, cutadapt and ITSx. `spoa`, the concatenation steps and MultiQC are not given one; Dorado *basecalling* throughput is governed by `--dorado_device` instead. |
 | **Basecalling / demux** | | | |
@@ -382,9 +435,12 @@ You need it when:
 | `--amplicon_min` / `--amplicon_max` | `1000` / `2000` | `length_min` / `length_max` | Expected amplicon size window. Drives chopper's length filter, and also scales miniasm's minimum overlap span. |
 | `--length_pad` | `100` | — | bp added on each side of that window before filtering, to tolerate residual adapter/barcode still present ahead of primer trimming. |
 | `--min_quality` | `10` | — | Minimum mean read quality (chopper `-q`). |
+| `--rapid_min_length` | `200` | — | **rapid only.** Replaces the amplicon-sized lower bound, since transposase fragments are legitimately shorter than the product. The upper bound still applies. |
 | **Consensus / polishing** | | | |
 | `--min_reads_for_assembly` | `20` | — | Below this read count a sample skips miniasm and goes straight to spoa. |
 | `--downsample_reads` | `300` | — | Cap on reads fed into consensus building per sample. Polishing still uses all trimmed reads. |
+| `--downsample_reads_rapid` | `2000` | — | **rapid only.** Replaces `--downsample_reads`. Assembling fragments needs more depth than a POA of full-length reads: every position has to be covered by enough overlapping pieces. |
+| `--consensus_primer_min_overlap` | `3` | — | **rapid only.** Minimum primer overlap when trimming the finished consensus rather than the reads — much lower than `--primer_min_overlap`, because an assembly often stops partway into the primer. |
 | **ITSx** | | | |
 | `--itsx_taxon` | `fungi` | — | ITSx `-t` profile. Only relevant when `--region_type` is `ITS`. |
 
@@ -419,6 +475,7 @@ rev_seq  = "TCCTGAGGGAAACTTCG"
 
 [barcoding]
 kit = "SQK-NBD114-24"
+prep = "ligation"          # or "rapid" for SQK-RAD* / SQK-RBK*
 ```
 
 | TOML key      | Pipeline parameter  |
@@ -431,6 +488,7 @@ kit = "SQK-NBD114-24"
 | `rev_name`    | `--primer_rev_name` |
 | `rev_seq`     | `--primer_rev_seq`  |
 | `kit`         | `--barcode_kit`     |
+| `prep`        | `--library_prep`    |
 
 How it behaves:
 
@@ -516,6 +574,7 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig. **Empty is normal**; that sample fell back to spoa. |
 | `06b_spoa/` *(per sample)* | `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
 | `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the final polished consensus, header `><sample>_<run name>`. **This is the final output when `--region_type` is not `ITS`**; it is already primer-free and correctly oriented, because both happened at the read level in stage 05. |
+| `07b_primer_trim/` *(per sample)* | **rapid only.** `<sample>.trimmed.fasta` — the consensus with primers removed and orientation settled, plus the cutadapt log. This is the finished sequence under rapid prep. |
 | `08_itsx/` *(per sample)* | ITSx results, see below. Only when `--region_type` is `ITS`. |
 | `09_mapping/` *(per sample)* | All trimmed reads mapped back onto that sample's finished consensus — see below. |
 | `09_mapping/consensus_read_support.tsv` | One row per sample: read support, coverage and mapping quality for the whole run in one table. |
@@ -700,6 +759,29 @@ typically one newer than that medaka release. Either update medaka or pass
 
 Expected. That sample took the spoa route; its draft is in
 `06b_spoa/<sample>.spoa.fasta` and it continues through polishing normally.
+
+### cutadapt discards almost every read
+
+Check `--library_prep`. On a rapid-prep run (`SQK-RAD*`, `SQK-RBK*`) left at the
+default `ligation`, the reads are fragments that carry no primer, and
+`--discard-untrimmed` drops them — see
+[Library preparation](#library-preparation). Set `--library_prep rapid`
+(or `prep = "rapid"` in your `.toml`).
+
+If the prep is genuinely ligation, compare read counts per stage to see whether
+the loss is length or primers:
+
+```bash
+seqkit stats -T 03_trim_adapters/<sample>/*.fastq.gz \
+                04_length_filter/<sample>/*.fastq.gz \
+                05_primer_trim/<sample>/*.fastq.gz
+grep -E "Reads with adapter|discarded as untrimmed" 05_primer_trim/<sample>/*.cutadapt.log
+```
+
+A big drop at `04_length_filter` is fragmentation; a near-100% "discarded as
+untrimmed" with reads surviving `04` points at primer sequences that do not
+match what was amplified — check that `--sample_config` is actually being
+passed and holds the right primers.
 
 ### A sample has no output at all
 

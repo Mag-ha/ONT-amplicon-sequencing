@@ -16,7 +16,12 @@ process MINIASM_ASSEMBLE {
     // back empty no matter how much depth a sample has. Scale it to the
     // configured amplicon instead, and drop -c (min coverage) to 2 since an
     // amplicon pileup is shallow compared to a genome assembly.
-    def min_span = Math.max(200, (params.amplicon_min * 0.5) as int)
+    // The minimum overlap span has to sit below the length of the sequences
+    // being overlapped: half the amplicon for intact reads, half the shortest
+    // retained fragment for rapid prep.
+    def rapid    = params.library_prep.toString().toLowerCase() == 'rapid'
+    def min_span = rapid ? Math.max(100, (params.rapid_min_length * 0.5) as int)
+                         : Math.max(200, (params.amplicon_min * 0.5) as int)
     """
     minimap2 -x ava-ont -t ${task.cpus} ${fastq} ${fastq} | gzip -1 > overlaps.paf.gz
     miniasm -s ${min_span} -c 2 -f ${fastq} overlaps.paf.gz > assembly.gfa || true

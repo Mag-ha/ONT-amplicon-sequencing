@@ -18,6 +18,7 @@ include { RACON_POLISH as RACON_POLISH_1 } from './modules/local/racon_polish.nf
 include { RACON_POLISH as RACON_POLISH_2 } from './modules/local/racon_polish.nf'
 include { MEDAKA_POLISH   } from './modules/local/medaka_polish.nf'
 include { CUTADAPT_TRIM   } from './modules/local/cutadapt_trim.nf'
+include { CUTADAPT_CONSENSUS } from './modules/local/cutadapt_consensus.nf'
 include { MAP_TO_CONSENSUS } from './modules/local/map_to_consensus.nf'
 include { MAPPING_SUMMARY  } from './modules/local/mapping_summary.nf'
 include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
@@ -263,11 +264,21 @@ workflow {
         if (cfg.rev_seq)     params.primer_rev_seq  = cfg.rev_seq
         if (cfg.kit)         params.barcode_kit     = cfg.kit
         if (cfg.region_type) params.region_type     = cfg.region_type
+        if (cfg.prep)        params.library_prep   = cfg.prep
     }
 
     if (!params.input_dir) {
         error "Missing required parameter --input_dir (directory of pooled, non-demultiplexed fastq/fastq.gz files, e.g. MinKNOW's fastq_pass/, or a parent folder containing it)"
     }
+    // ---- Library prep: decides the trimming and consensus route -----------
+    isRapid = params.library_prep.toString().toLowerCase() == 'rapid'
+    if (!isRapid && params.library_prep.toString().toLowerCase() != 'ligation') {
+        error "--library_prep must be 'ligation' or 'rapid', not '${params.library_prep}'."
+    }
+    log.info isRapid
+        ? "library prep: rapid -- reads kept untrimmed, consensus by overlap assembly only, primers trimmed off the consensus"
+        : "library prep: ligation -- primers trimmed off the reads (which also orients them), spoa fallback available"
+
     // ---- 1. Basecall (if needed) + gather + demultiplex -------------------
     // An existing basecall always wins: raw signal is only looked for when
     // --input_dir holds no fastq at all, so a MinKNOW run that wrote both
@@ -384,8 +395,17 @@ workflow {
     // chimeric consensus (longer than any input read, with unrecognizable
     // ends). cutadapt --revcomp writes every read out forward-primer-first,
     // which is what makes the consensus step work at all.
-    CUTADAPT_TRIM(CHOPPER_FILTER.out.fastq)
-    ch_trimmed = CUTADAPT_TRIM.out.fastq   // tuple(meta, fastq) -- oriented, primer-free, kept for polishing
+    if (isRapid) {
+        // Rapid reads mostly carry no primer, so there is nothing to trim off
+        // them and nothing to orient by. --discard-untrimmed here would throw
+        // away almost the whole run. Primers come off the consensus instead,
+        // in CUTADAPT_CONSENSUS below.
+        ch_trimmed = CHOPPER_FILTER.out.fastq
+    }
+    else {
+        CUTADAPT_TRIM(CHOPPER_FILTER.out.fastq)
+        ch_trimmed = CUTADAPT_TRIM.out.fastq   // oriented, primer-free, kept for polishing
+    }
 
     // ---- 5. Depth-based routing: low depth -> spoa directly ---------------
     ch_by_depth = COUNT_READS(ch_trimmed).counted.branch {
@@ -399,7 +419,7 @@ workflow {
     // left. Drop those with a warning rather than feeding empty files into
     // spoa/racon/medaka.
     ch_by_depth.empty.view { meta, fastq, n ->
-        "WARNING: ${meta.id} has no reads left after primer trimming -- dropped."
+        "WARNING: ${meta.id} has no reads left after filtering -- dropped."
     }
 
     ch_spoa_input_direct = ch_by_depth.low.map { meta, fastq, n -> tuple(meta, fastq) }
@@ -413,19 +433,36 @@ workflow {
     }
     ch_miniasm_ok = ch_miniasm_split.ok.map { meta, fasta, n -> tuple(meta, fasta) }
 
-    // Samples where miniasm produced zero contigs fall back to spoa, using
-    // their full trimmed reads (not the miniasm-only downsample).
-    ch_spoa_input_fallback = ch_trimmed
-        .join(ch_miniasm_split.failed.map { meta, fasta, n -> tuple(meta, true) })
-        .map { meta, fastq, flag -> tuple(meta, fastq) }
+    if (isRapid) {
+        // No spoa fallback: spoa's partial-order alignment assumes every input
+        // covers the same locus, which random transposase fragments do not. A
+        // POA of fragments is not a worse consensus, it is a meaningless one,
+        // so a sample that will not assemble is reported instead.
+        ch_miniasm_split.failed.view { meta, fasta, n ->
+            "WARNING: ${meta.id} produced no contig from overlap assembly -- dropped (rapid prep has no spoa fallback). Too little depth, or fragments that do not overlap."
+        }
+        ch_spoa_input_direct.view { meta, fastq ->
+            "WARNING: ${meta.id} has fewer than ${params.min_reads_for_assembly} reads -- dropped (rapid prep needs enough fragments to assemble)."
+        }
 
-    // ---- 6b. spoa branch: direct low-depth + miniasm failures -------------
-    ch_spoa_input   = ch_spoa_input_direct.mix(ch_spoa_input_fallback)
-    ch_spoa_sampled = SEQKIT_SAMPLE_SPOA(ch_spoa_input).fastq
-    ch_spoa_out     = SPOA_CONSENSUS(ch_spoa_sampled).fasta
+        // ---- 7. Draft consensus, assembly only ----------------------------
+        ch_draft = ch_miniasm_ok
+    }
+    else {
+        // Samples where miniasm produced zero contigs fall back to spoa, using
+        // their full trimmed reads (not the miniasm-only downsample).
+        ch_spoa_input_fallback = ch_trimmed
+            .join(ch_miniasm_split.failed.map { meta, fasta, n -> tuple(meta, true) })
+            .map { meta, fastq, flag -> tuple(meta, fastq) }
 
-    // ---- 7. Unified draft consensus, one per sample -----------------------
-    ch_draft = ch_miniasm_ok.mix(ch_spoa_out)
+        // ---- 6b. spoa branch: direct low-depth + miniasm failures ---------
+        ch_spoa_input   = ch_spoa_input_direct.mix(ch_spoa_input_fallback)
+        ch_spoa_sampled = SEQKIT_SAMPLE_SPOA(ch_spoa_input).fastq
+        ch_spoa_out     = SPOA_CONSENSUS(ch_spoa_sampled).fasta
+
+        // ---- 7. Unified draft consensus, one per sample -------------------
+        ch_draft = ch_miniasm_ok.mix(ch_spoa_out)
+    }
 
     // Polish: 2 rounds of racon (on the full trimmed reads) -> medaka.
     // Process calls can't happen inside a Groovy closure (e.g. `.each`) under
@@ -436,13 +473,24 @@ workflow {
 
     ch_medaka_out = MEDAKA_POLISH(ch_racon2, medakaModel).fasta   // tuple(meta, fasta)
 
+    // ---- 7b. Primer trim on the consensus (rapid prep only) ---------------
+    // For ligation this already happened at the read level, so the medaka
+    // consensus is the finished sequence. For rapid it is the only chance to
+    // remove the primers and to settle the contig's orientation.
+    if (isRapid) {
+        ch_final = CUTADAPT_CONSENSUS(ch_medaka_out).fasta
+    }
+    else {
+        ch_final = ch_medaka_out
+    }
+
     // ---- 8. ITSx (ITS amplicons only) -------------------------------------
     // The medaka consensus is already primer-free and correctly oriented, so
     // it goes straight to ITSx. For a non-ITS amplicon region it is itself
     // the final per-sample output (in 07_medaka/, header carrying the sample
     // id and run name) and ITSx is skipped entirely.
     if (params.region_type.toString().toUpperCase() == 'ITS') {
-        ITSX_EXTRACT(ch_medaka_out)
+        ITSX_EXTRACT(ch_final)
     }
 
     // ---- 9. Map the reads back onto the finished consensus ----------------
@@ -455,8 +503,9 @@ workflow {
     // ---- 10. Aggregate report ----------------------------------------------
     // MultiQC parses samtools stats and flagstat natively, so the mapping
     // numbers appear per sample alongside the read QC.
+    ch_cutadapt_log = isRapid ? CUTADAPT_CONSENSUS.out.log : CUTADAPT_TRIM.out.log
     ch_multiqc_files = NANOPLOT.out.report
-        .mix(CUTADAPT_TRIM.out.log)
+        .mix(ch_cutadapt_log)
         .mix(MAP_TO_CONSENSUS.out.stats)
         .mix(MAP_TO_CONSENSUS.out.flagstat)
         .collect()
