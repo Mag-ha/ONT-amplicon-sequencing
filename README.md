@@ -15,7 +15,8 @@ Point it at a MinKNOW run directory and it works out where to start:
 From there: split reads per sample, QC, trim adapters, filter by length and
 quality, trim primers and normalise read orientation, build a consensus, polish
 it twice, and — for ITS amplicons — split the result into its individual
-ribosomal regions.
+ribosomal regions. Finally the reads are mapped back onto each finished
+consensus, giving an indexed BAM and a per-sample read-support table.
 
 **Default configuration** targets fungal ITS with the `V9G_ONT_F` / `LR5_ONT_R`
 primer pair (partial SSU – ITS1 – 5.8S – ITS2 – partial LSU, ~1000–2000 bp) and
@@ -79,7 +80,9 @@ itself. See [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
        racon x2 ............. minimap2 remap each round, on all trimmed reads
   [07] medaka ............... final consensus (model derived from the basecaller)
   [08] ITSx ................. only when --region_type is ITS
-       multiqc .............. aggregates NanoPlot + cutadapt reports
+  [09] minimap2 + samtools .. map all trimmed reads back onto the consensus
+                              -> BAM + read support per sample
+       multiqc .............. aggregates NanoPlot, cutadapt and samtools reports
 ```
 
 Numbers match the output subdirectories under `--outdir` (see
@@ -141,8 +144,7 @@ model Dorado uses also determines the polishing model, so the two stay in step
 
 Tools used, all installed via conda: `nanoplot`, `porechop_abi`, `chopper`,
 `seqkit`, `minimap2`, `miniasm`, `spoa`, `racon`, `medaka`, `cutadapt`, `ITSx`,
-`multiqc`, and `samtools` (only to convert Dorado's BAM output to fastq on the
-basecalling path).
+`multiqc` and `samtools`.
 
 ### WSL2 setup
 
@@ -515,7 +517,9 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `06b_spoa/` *(per sample)* | `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
 | `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the final polished consensus, header `><sample>_<run name>`. **This is the final output when `--region_type` is not `ITS`**; it is already primer-free and correctly oriented, because both happened at the read level in stage 05. |
 | `08_itsx/` *(per sample)* | ITSx results, see below. Only when `--region_type` is `ITS`. |
-| `multiqc/` | `<run name>_multiqc_report.html` — NanoPlot and cutadapt stats for all samples side by side. |
+| `09_mapping/` *(per sample)* | All trimmed reads mapped back onto that sample's finished consensus — see below. |
+| `09_mapping/consensus_read_support.tsv` | One row per sample: read support, coverage and mapping quality for the whole run in one table. |
+| `multiqc/` | `<run name>_multiqc_report.html` — NanoPlot, cutadapt and samtools stats for all samples side by side. |
 
 ### `08_itsx/<sample>/`
 
@@ -543,6 +547,90 @@ if needed — all files in the folder read in the same direction.
 A sample that produced no usable sequence upstream (e.g. near-zero reads at
 sequencing) gets a `<sample>.ITSx.skipped.txt` note instead of region files,
 rather than aborting the run.
+
+---
+
+### `09_mapping/<sample>/`
+
+All of the sample's primer-trimmed, oriented reads mapped back onto its own
+finished medaka consensus with `minimap2 -ax map-ont`, then sorted and indexed.
+
+| File | Contents |
+|---|---|
+| `<sample>.consensus.bam` + `.bam.bai` | Sorted, indexed alignments. The starting point for any further samtools work, or for loading into IGV/Tablet against the consensus FASTA in `07_medaka/`. |
+| `<sample>.coverage.tsv` | `samtools coverage`: consensus length, reads mapped, percent of bases covered, mean depth, mean base quality, mean MAPQ. |
+| `<sample>.depth.tsv.gz` | `samtools depth -a`: depth at every position, zero-depth positions included so gaps and weak ends are visible. |
+| `<sample>.flagstat.txt` | `samtools flagstat`: mapped / unmapped / secondary / supplementary record counts. |
+| `<sample>.samtools-stats.txt` | `samtools stats`: full summary, also what MultiQC reads. |
+| `<sample>.support.tsv` | This sample's single row of the run-wide table below. |
+| `<sample>.mapping.skipped.txt` | Written instead of the above when the consensus was empty, so one failed sample cannot abort the run. |
+
+**Why map against the final consensus rather than reuse an existing BAM?**
+The draft was built from at most `--downsample_reads` reads, and medaka's own
+internal BAM aligns reads against the *pre-medaka* draft. Neither answers "how
+many reads support the sequence I am about to report". This stage uses every
+trimmed read against the sequence that actually gets published.
+
+### Read support per sample
+
+`09_mapping/consensus_read_support.tsv` collects one row per sample:
+
+| Column | Meaning |
+|---|---|
+| `sample` | Sample id |
+| `consensus` | FASTA header of the consensus (`<sample>_<run name>`) |
+| `length_bp` | Consensus length |
+| `reads_total` | Reads offered to the mapping — every primer-trimmed read for the sample |
+| `reads_mapped` | Of those, how many aligned to the consensus |
+| `pct_mapped` | `reads_mapped` as a percentage of `reads_total` |
+| `pct_covered` | Percent of consensus bases with at least one read over them |
+| `mean_depth` | Mean read depth across the consensus |
+| `mean_mapq` | Mean mapping quality |
+
+Read counts come from flag-filtered record counts
+(`samtools view -c -F 0x900` and `-F 0x904`), not from `flagstat`'s "in total"
+line: minimap2 emits supplementary alignments, so that line is larger than the
+number of reads. Filtering out secondary (`0x100`) and supplementary (`0x800`)
+leaves exactly one record per read.
+
+What to look for:
+
+- **Low `pct_mapped`** — reads that survived primer trimming but do not fit the
+  consensus. A mixed sample, contamination, or a chimeric consensus.
+- **`pct_covered` well under 100** — the consensus has positions no read
+  supports; its ends are usually the weakest part.
+- **Low `mean_depth`** — few reads behind the sequence, so treat it with
+  caution regardless of how clean it looks.
+
+Samples that produced no consensus contribute no row, which is itself the
+signal that nothing came out of them.
+
+### Taking the BAM further
+
+The BAM is a normal sorted, indexed BAM, so anything samtools does is
+available. A few that fit this data:
+
+```bash
+cd results/<run>/09_mapping/<sample>
+
+# Depth at one region, and the deepest positions
+samtools depth -r "<consensus>:1-100" <sample>.consensus.bam
+zcat <sample>.depth.tsv.gz | sort -k3,3nr | head
+
+# Per-position pileup against the consensus
+samtools mpileup -f ../../07_medaka/<sample>/<sample>.medaka.fasta \
+  <sample>.consensus.bam | less
+
+# Reads that did NOT map, as fastq, to look at separately
+samtools fastq -f 4 <sample>.consensus.bam > unmapped.fastq
+
+# Only well-aligned reads (MAPQ >= 20), as a new BAM
+samtools view -b -q 20 -F 0x904 <sample>.consensus.bam > highmapq.bam
+samtools index highmapq.bam
+
+# Soft-clipping at the ends, which flags a consensus that over-ran its reads
+samtools view <sample>.consensus.bam | awk '{print $6}' | grep -c 'S'
+```
 
 ---
 

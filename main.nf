@@ -18,6 +18,8 @@ include { RACON_POLISH as RACON_POLISH_1 } from './modules/local/racon_polish.nf
 include { RACON_POLISH as RACON_POLISH_2 } from './modules/local/racon_polish.nf'
 include { MEDAKA_POLISH   } from './modules/local/medaka_polish.nf'
 include { CUTADAPT_TRIM   } from './modules/local/cutadapt_trim.nf'
+include { MAP_TO_CONSENSUS } from './modules/local/map_to_consensus.nf'
+include { MAPPING_SUMMARY  } from './modules/local/mapping_summary.nf'
 include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
 include { MULTIQC         } from './modules/local/multiqc.nf'
 
@@ -443,9 +445,20 @@ workflow {
         ITSX_EXTRACT(ch_medaka_out)
     }
 
-    // ---- 9. Aggregate report ------------------------------------------------
+    // ---- 9. Map the reads back onto the finished consensus ----------------
+    // Gives per-sample read support for the sequence that is actually
+    // reported, plus a sorted+indexed BAM to take into any other samtools or
+    // genome-browser work. Independent of ITSx -- it runs either way.
+    MAP_TO_CONSENSUS(ch_medaka_out.join(ch_trimmed))
+    MAPPING_SUMMARY(MAP_TO_CONSENSUS.out.support.collect())
+
+    // ---- 10. Aggregate report ----------------------------------------------
+    // MultiQC parses samtools stats and flagstat natively, so the mapping
+    // numbers appear per sample alongside the read QC.
     ch_multiqc_files = NANOPLOT.out.report
         .mix(CUTADAPT_TRIM.out.log)
+        .mix(MAP_TO_CONSENSUS.out.stats)
+        .mix(MAP_TO_CONSENSUS.out.flagstat)
         .collect()
     MULTIQC(ch_multiqc_files)
 }
