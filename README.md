@@ -13,9 +13,10 @@ Point it at a MinKNOW run directory and it works out where to start:
   passthrough.
 
 From there: split reads per sample, QC, trim adapters, filter by length and
-quality, trim primers and normalise read orientation, build a consensus, polish
-it twice, and — for ITS amplicons — split the result into its individual
-ribosomal regions. Finally the reads are mapped back onto each finished
+quality, trim primers, build a consensus, polish it twice, and — for ITS
+amplicons — split the result into its individual ribosomal regions. Where the
+primers come off, and how the consensus is built, depends on
+[`--library_prep`](#library-preparation). Finally the reads are mapped back onto each finished
 consensus, giving an indexed BAM and a per-sample read-support table.
 
 **Default configuration** targets fungal ITS with the `V9G_ONT_F` / `LR5_ONT_R`
@@ -61,26 +62,48 @@ itself. See [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
   |     no  -> [00] concatenate everything
   |            [01] dorado demux                     (barcodeNN       = sample id)
   v
-  ======================= per sample from here on =======================
+  ====================== per sample from here on ======================
 
-  [02] NanoPlot ............. pre-filter read QC
+  [02] NanoPlot ............. read QC, before any trimming
   [03] porechop_abi ......... sequencing-adapter / barcode trim
-  [04] chopper .............. length + mean-quality filter
-  [05] cutadapt --revcomp ... primer trim AND read orientation
-  |                                    (must precede consensus building)
-  |-- how many reads survived?
-  |     0 reads ............................ sample dropped, with a warning
-  |     < min_reads_for_assembly ........... [06b] downsample -> spoa
-  |     >= min_reads_for_assembly .......... [06a] downsample -> miniasm
-  |                                            |-- >=1 contig -> use it
-  |                                            `--  0 contigs -> [06b] spoa
+  [04] chopper .............. mean-quality filter + length window
+                              ligation: amplicon_min-pad .. amplicon_max+pad
+                              rapid:    rapid_min_length  .. amplicon_max+pad
+  |
+  +== library_prep = ligation (default) ===============================
+  |  [05] cutadapt --revcomp  primers off the READS, which also orients
+  |   |                       them; reads with no primer are discarded
+  |   |-- reads left?
+  |   |    0 ............................. dropped, with a warning
+  |   |    < min_reads_for_assembly ...... [06b] downsample -> spoa
+  |   |    >= min_reads_for_assembly ..... [06a] downsample -> miniasm
+  |   |                                      |-- >=1 contig -> use it
+  |   |                                      `--  0 contigs -> [06b] spoa
+  |
+  +== library_prep = rapid ============================================
+  |   (no read-level primer trim: rapid reads carry no primer, and
+  |    overlap assembly works out orientation by itself)
+  |   |-- reads left?
+  |   |    < min_reads_for_assembly ...... dropped, with a warning
+  |   |    >= min_reads_for_assembly ..... [06a] downsample -> miniasm
+  |   |                                      |-- >=1 contig -> use it
+  |   |                                      `--  0 contigs -> dropped
+  |   |                                          (no spoa fallback)
   v
   one draft consensus per sample
   |
-       racon x2 ............. minimap2 remap each round, on all trimmed reads
-  [07] medaka ............... final consensus (model derived from the basecaller)
+       racon x2 ............. minimap2 remap each round, on all kept reads
+  [07] medaka ............... polished consensus
+                              (model derived from the basecaller)
+  |
+  +-- rapid only:
+  | [07b] cutadapt --revcomp  primers off the CONSENSUS, and settles the
+  |                           contig's orientation
+  v
+  final consensus per sample
+  |
   [08] ITSx ................. only when --region_type is ITS
-  [09] minimap2 + samtools .. map all trimmed reads back onto the consensus
+  [09] minimap2 + samtools .. map all kept reads back onto the consensus
                               -> BAM + read support per sample
        multiqc .............. aggregates NanoPlot, cutadapt and samtools reports
 ```
@@ -90,26 +113,39 @@ Numbers match the output subdirectories under `--outdir` (see
 
 ### Three things worth understanding
 
-**Primer trimming happens on the reads, not on the finished consensus.**
-Nanopore reads come off the flow cell in both orientations (roughly 50/50), and
-`spoa`'s partial-order alignment assumes a single orientation — a mixed-strand
-pileup yields a *chimeric* consensus, in practice longer than any input read and
-with unrecognisable ends. `cutadapt --revcomp` writes every read out in
-canonical forward-primer-first orientation, and that is what makes the consensus
-step work at all; removing the primers while they are still intact on the reads
-is the secondary benefit. Reads where neither primer is found are discarded,
-because their orientation cannot be established — which means a sample can
-legitimately come out of this step with zero reads. Those are dropped with a
-warning rather than fed as empty files into the consensus steps.
+**Where primers are trimmed depends on the library prep, and orientation is
+the reason.** Nanopore reads come off the flow cell in both orientations
+(roughly 50/50). `spoa`'s partial-order alignment assumes a single orientation
+— a mixed-strand pileup yields a *chimeric* consensus, in practice longer than
+any input read and with unrecognisable ends.
 
-**Two consensus routes, one output.** `miniasm` is tried first for samples with
-enough depth; samples below `--min_reads_for_assembly`, and samples where
-miniasm still yields zero contigs, fall back to a direct `spoa` partial-order
-alignment. Either way exactly one draft per sample continues to polishing, so
-`06a_miniasm/` being empty for a sample is normal — check `06b_spoa/` for it.
-(Note that miniasm's own default minimum overlap span is 2000 bp, sized for
-genomes; the pipeline scales it to half of `--amplicon_min` instead, otherwise
-every overlap is filtered out and miniasm returns nothing for *every* sample.)
+Under **ligation** prep, reads span the whole amplicon with both primers, so
+`cutadapt --revcomp` at stage 05 writes every read out forward-primer-first.
+That orientation pass is what makes the spoa route work at all; removing the
+primers while they are still intact on the reads is the secondary benefit.
+Reads where neither primer is found are discarded, since their orientation
+cannot be established — so a sample can legitimately come out of stage 05 with
+zero reads, and is then dropped with a warning rather than fed onward as an
+empty file.
+
+Under **rapid** prep none of that is possible or necessary: the reads are
+fragments carrying no primer, and overlap assembly resolves strand by itself.
+Primers come off the finished consensus at stage 07b instead. See
+[Library preparation](#library-preparation).
+
+**Two consensus routes under ligation, one under rapid.** With ligation prep
+`miniasm` is tried first for samples with enough depth, and samples below
+`--min_reads_for_assembly` or where miniasm yields zero contigs fall back to a
+direct `spoa` partial-order alignment — so `06a_miniasm/` being empty for a
+sample is normal, and its draft is in `06b_spoa/`. With rapid prep there is no
+fallback, because a POA of random fragments is meaningless rather than merely
+worse; a sample that will not assemble is reported and dropped.
+
+Either way exactly one draft per sample continues to polishing. (Note that
+miniasm's own default minimum overlap span is 2000 bp, sized for genomes; the
+pipeline scales it to half of `--amplicon_min`, or half of
+`--rapid_min_length` under rapid prep — otherwise every overlap is filtered out
+and miniasm returns nothing for *every* sample.)
 
 **Basecalling only runs if it has to.** Dorado basecalling is invoked only when
 `--input_dir` contains raw signal (`.pod5`, or legacy `.fast5`) and **no**
@@ -417,7 +453,7 @@ You need it when:
 | `--medaka_model` | `null` *(auto)* | — | Overrides the automatically derived polishing model — see [How the medaka model is chosen](#how-the-medaka-model-is-chosen). |
 | `--samplesheet` | `null` | — | CSV (`barcode,sample_id`) renaming sample ids. |
 | `--library_prep` | `ligation` | `prep` | `ligation` (SQK-LSK/NBD) or `rapid` (SQK-RAD/RBK) — see [Library preparation](#library-preparation). Changes the trimming and consensus route, not just a threshold. |
-| `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx; the medaka consensus in `07_medaka/` is then the final output. |
+| `--region_type` | `ITS` | `region_type` | `ITS` (case-insensitive) runs ITSx as the final step. Any other value skips ITSx, and the consensus itself is then the final output — `07_medaka/` under ligation prep, `07b_primer_trim/` under rapid. |
 | `--threads` | `4` | — | CPUs per process; `nextflow.config` sets `process.cpus` from it and each module passes `task.cpus` on. Passed to every tool that takes a thread count: NanoPlot, `dorado demux`, porechop_abi, chopper, seqkit, minimap2, racon, medaka, cutadapt and ITSx. `spoa`, the concatenation steps and MultiQC are not given one; Dorado *basecalling* throughput is governed by `--dorado_device` instead. |
 | **Basecalling / demux** | | | |
 | `--barcode_kit` | `SQK-NBD114-24` | `kit` | Full ONT kit name for `dorado demux --kit-name`. Only used when the input is not already split per sample. |
@@ -430,7 +466,7 @@ You need it when:
 | `--primer_rev_seq` | `TCCTGAGGGAAACTTCG` | `rev_seq` | Reverse primer, 5'→3'. Its reverse complement is computed by the pipeline and searched at the 3' end (cutadapt `-a`) — enter the primer as ordered, not pre-reverse-complemented. |
 | `--primer_fwd_name` / `--primer_rev_name` | `V9G_ONT_F` / `LR5_ONT_R` | `fwd_name` / `rev_name` | Recorded for provenance only. No process reads them — they do not affect trimming and do not appear in any output. |
 | `--cutadapt_max_error_rate` | `0.15` | — | Error rate cutadapt tolerates in a primer match. |
-| `--primer_min_overlap` | `10` | — | Minimum bp of a primer that must match. Reads where *neither* primer matches are discarded, since their orientation cannot be established. |
+| `--primer_min_overlap` | `10` | — | **ligation only.** Minimum bp of a primer that must match a read. Reads where *neither* primer matches are discarded, since their orientation cannot be established. |
 | **Filtering** | | | |
 | `--amplicon_min` / `--amplicon_max` | `1000` / `2000` | `length_min` / `length_max` | Expected amplicon size window. Drives chopper's length filter, and also scales miniasm's minimum overlap span. |
 | `--length_pad` | `100` | — | bp added on each side of that window before filtering, to tolerate residual adapter/barcode still present ahead of primer trimming. |
@@ -540,6 +576,27 @@ nextflow run main.nf \
 a failure or a parameter tweak cheap. It is matched on the work directory, so
 keep `-work-dir` consistent between attempts at the same run.
 
+### A rapid-prep run
+
+Same thing with the library prep switched. Put `prep = "rapid"` in the run's
+`.toml` so it travels with the run rather than living in your shell history,
+or pass it directly:
+
+```bash
+nextflow run main.nf \
+  --input_dir     "/mnt/d/nanopore_raw_data/rapidrun20261201" \
+  --outdir        "$HOME/analysis/ONT-amplicon/RAD_20261201/results" \
+  --library_prep  rapid \
+  -work-dir       "$HOME/nf-work/RAD_20261201" \
+  -name           "RAD_20261201"
+```
+
+The startup log says which route is taken, so it is worth a glance:
+
+```
+library prep: rapid -- reads kept untrimmed, consensus by overlap assembly only, primers trimmed off the consensus
+```
+
 ### Checking it compiles first
 
 After pulling changes, or editing anything under `modules/`, a syntax check
@@ -570,10 +627,10 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `02_qc/` *(per sample)* | NanoPlot, on the reads **before** trimming and filtering: `<sample>_NanoPlot-report.html`, `<sample>_NanoStats.txt`, and PNGs of the plots worth having for an amplicon (weighted read-length histogram, length-vs-quality KDE, yield by length). The non-weighted and log-transformed histograms, the dot-plot variant and the per-plot HTML copies are deleted — NanoPlot has no flag to suppress them. |
 | `03_trim_adapters/` *(per sample)* | `<sample>.porechop.fastq.gz` — sequencing adapters/barcodes removed. |
 | `04_length_filter/` *(per sample)* | `<sample>.filtered.fastq.gz` — inside the padded length window and above the quality floor. |
-| `05_primer_trim/` *(per sample)* | `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. |
-| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig. **Empty is normal**; that sample fell back to spoa. |
-| `06b_spoa/` *(per sample)* | `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
-| `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the final polished consensus, header `><sample>_<run name>`. **This is the final output when `--region_type` is not `ITS`**; it is already primer-free and correctly oriented, because both happened at the read level in stage 05. |
+| `05_primer_trim/` *(per sample)* | **ligation only.** `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. Absent under rapid prep, which does not trim the reads. |
+| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig. Under ligation prep **empty is normal**; that sample fell back to spoa. Under rapid prep empty means the sample was dropped, since there is no fallback. |
+| `06b_spoa/` *(per sample)* | **ligation only.** `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
+| `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the polished consensus, header `><sample>_<run name>`. Under **ligation** prep this is the finished sequence (already primer-free and oriented, both done at the read level in stage 05), and the final output whenever `--region_type` is not `ITS`. Under **rapid** prep it still carries its primers — `07b_primer_trim/` holds the finished sequence. |
 | `07b_primer_trim/` *(per sample)* | **rapid only.** `<sample>.trimmed.fasta` — the consensus with primers removed and orientation settled, plus the cutadapt log. This is the finished sequence under rapid prep. |
 | `08_itsx/` *(per sample)* | ITSx results, see below. Only when `--region_type` is `ITS`. |
 | `09_mapping/` *(per sample)* | All trimmed reads mapped back onto that sample's finished consensus — see below. |
@@ -611,8 +668,10 @@ rather than aborting the run.
 
 ### `09_mapping/<sample>/`
 
-All of the sample's primer-trimmed, oriented reads mapped back onto its own
-finished medaka consensus with `minimap2 -ax map-ont`, then sorted and indexed.
+All of the reads the sample carried into consensus building — primer-trimmed
+and oriented under ligation prep, length- and quality-filtered only under rapid
+— mapped back onto its own medaka consensus with `minimap2 -ax map-ont`, then
+sorted and indexed.
 
 | File | Contents |
 |---|---|
@@ -624,11 +683,17 @@ finished medaka consensus with `minimap2 -ax map-ont`, then sorted and indexed.
 | `<sample>.support.tsv` | This sample's single row of the run-wide table below. |
 | `<sample>.mapping.skipped.txt` | Written instead of the above when the consensus was empty, so one failed sample cannot abort the run. |
 
-**Why map against the final consensus rather than reuse an existing BAM?**
-The draft was built from at most `--downsample_reads` reads, and medaka's own
-internal BAM aligns reads against the *pre-medaka* draft. Neither answers "how
-many reads support the sequence I am about to report". This stage uses every
-trimmed read against the sequence that actually gets published.
+**Why a fresh alignment rather than reuse an existing BAM?** The draft was
+built from at most `--downsample_reads` reads (`--downsample_reads_rapid` under
+rapid prep), and medaka's own internal BAM aligns reads against the *pre-medaka*
+draft. Neither answers "how many reads support the sequence I am about to
+report". This stage uses every read the sample kept, against the polished
+consensus.
+
+It maps against the **medaka** consensus in `07_medaka/` under both preps, so
+coverage is reported over the whole polished sequence. Under rapid prep the
+published sequence in `07b_primer_trim/` is that same consensus with the primers
+removed, so it is shorter at the ends by the primer lengths; the headers match.
 
 ### Read support per sample
 
@@ -639,7 +704,7 @@ trimmed read against the sequence that actually gets published.
 | `sample` | Sample id |
 | `consensus` | FASTA header of the consensus (`<sample>_<run name>`) |
 | `length_bp` | Consensus length |
-| `reads_total` | Reads offered to the mapping — every primer-trimmed read for the sample |
+| `reads_total` | Reads offered to the mapping — every read the sample carried into consensus building |
 | `reads_mapped` | Of those, how many aligned to the consensus |
 | `pct_mapped` | `reads_mapped` as a percentage of `reads_total` |
 | `pct_covered` | Percent of consensus bases with at least one read over them |
@@ -676,7 +741,8 @@ cd results/<run>/09_mapping/<sample>
 samtools depth -r "<consensus>:1-100" <sample>.consensus.bam
 zcat <sample>.depth.tsv.gz | sort -k3,3nr | head
 
-# Per-position pileup against the consensus
+# Per-position pileup against the consensus the BAM was mapped to
+# (always 07_medaka/, including under rapid prep)
 samtools mpileup -f ../../07_medaka/<sample>/<sample>.medaka.fasta \
   <sample>.consensus.bam | less
 
@@ -785,11 +851,19 @@ passed and holds the right primers.
 
 ### A sample has no output at all
 
-It most likely lost every read at primer trimming, which drops reads whose
-orientation cannot be established. The pipeline warns and carries on. Confirm
-in `05_primer_trim/<sample>/<sample>.cutadapt.log` — look at the "discarded as
-untrimmed" count. A sample at or near 100% discarded usually means the primer
-sequences in your config do not match what was actually amplified.
+Under **ligation** prep it most likely lost every read at primer trimming,
+which drops reads whose orientation cannot be established. Confirm in
+`05_primer_trim/<sample>/<sample>.cutadapt.log` — look at the "discarded as
+untrimmed" count. At or near 100% usually means the primer sequences in your
+config do not match what was actually amplified.
+
+Under **rapid** prep it was dropped at the consensus step instead: either fewer
+than `--min_reads_for_assembly` reads survived filtering, or overlap assembly
+produced no contig. There is no spoa fallback, by design. Both are warnings in
+the console output, and both come down to depth — fragments have to overlap one
+another to assemble.
+
+Either way the pipeline warns and carries on rather than failing the run.
 
 ### `No space left on device`
 
