@@ -14,6 +14,7 @@ include { SEQKIT_SAMPLE as SEQKIT_SAMPLE_MINIASM } from './modules/local/seqkit_
 include { SEQKIT_SAMPLE as SEQKIT_SAMPLE_SPOA    } from './modules/local/seqkit_sample.nf'
 include { MINIASM_ASSEMBLE } from './modules/local/miniasm_assemble.nf'
 include { SPOA_CONSENSUS  } from './modules/local/spoa_consensus.nf'
+include { LONGEST_READ_DRAFT } from './modules/local/longest_read_draft.nf'
 include { RACON_POLISH as RACON_POLISH_1 } from './modules/local/racon_polish.nf'
 include { RACON_POLISH as RACON_POLISH_2 } from './modules/local/racon_polish.nf'
 include { MEDAKA_POLISH   } from './modules/local/medaka_polish.nf'
@@ -396,15 +397,34 @@ workflow {
         // covers the same locus, which random transposase fragments do not. A
         // POA of fragments is not a worse consensus, it is a meaningless one,
         // so a sample that will not assemble is reported instead.
-        ch_miniasm_split.failed.view { meta, fasta, n ->
-            "WARNING: ${meta.id} produced no contig from overlap assembly -- dropped (rapid prep has no spoa fallback). Too little depth, or fragments that do not overlap."
-        }
         ch_spoa_input_direct.view { meta, fastq ->
             "WARNING: ${meta.id} has fewer than ${params.min_reads_for_assembly} reads -- dropped (rapid prep needs enough fragments to assemble)."
         }
 
-        // ---- 7. Draft consensus, assembly only ----------------------------
-        ch_draft = ch_miniasm_ok
+        // Reads from a failed assembly, matched back to their full read set.
+        ch_rapid_failed = ch_trimmed
+            .join(ch_miniasm_split.failed.map { meta, fasta, n -> tuple(meta, true) })
+            .map { meta, fastq, flag -> tuple(meta, fastq) }
+
+        if (params.rapid_fallback.toString().toLowerCase() == 'longest-read') {
+            // No assembly needed in principle: all reads are from one locus,
+            // so the longest read is a serviceable draft and racon/medaka
+            // rebuild it from the full read set. Capped at that read's length,
+            // which the published report states.
+            ch_rapid_failed.view { meta, fastq ->
+                "NOTE: ${meta.id} produced no contig from overlap assembly -- falling back to its longest read as a draft (see 06c_longest_read/${meta.id}/). The consensus cannot exceed that read's length."
+            }
+            ch_backbone = LONGEST_READ_DRAFT(ch_rapid_failed).fasta
+        }
+        else {
+            ch_rapid_failed.view { meta, fastq ->
+                "WARNING: ${meta.id} produced no contig from overlap assembly -- dropped (--rapid_fallback none)."
+            }
+            ch_backbone = Channel.empty()
+        }
+
+        // ---- 7. Draft consensus: assembly, else longest-read backbone -----
+        ch_draft = ch_miniasm_ok.mix(ch_backbone)
     }
     else {
         // Samples where miniasm produced zero contigs fall back to spoa, using

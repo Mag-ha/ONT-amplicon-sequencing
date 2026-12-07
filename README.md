@@ -87,8 +87,8 @@ itself. See [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
   |   |    < min_reads_for_assembly ...... dropped, with a warning
   |   |    >= min_reads_for_assembly ..... [06a] downsample -> miniasm
   |   |                                      |-- >=1 contig -> use it
-  |   |                                      `--  0 contigs -> dropped
-  |   |                                          (no spoa fallback)
+  |   |                                      `--  0 contigs -> [06c] longest
+  |   |                                           read as draft (no spoa)
   v
   one draft consensus per sample
   |
@@ -137,9 +137,12 @@ Primers come off the finished consensus at stage 07b instead. See
 `miniasm` is tried first for samples with enough depth, and samples below
 `--min_reads_for_assembly` or where miniasm yields zero contigs fall back to a
 direct `spoa` partial-order alignment — so `06a_miniasm/` being empty for a
-sample is normal, and its draft is in `06b_spoa/`. With rapid prep there is no
-fallback, because a POA of random fragments is meaningless rather than merely
-worse; a sample that will not assemble is reported and dropped.
+sample is normal, and its draft is in `06b_spoa/`. With rapid prep spoa is never used,
+because a POA of random fragments is meaningless rather than merely worse. Its
+fallback is different: the sample's longest read becomes the draft and racon
+and medaka rebuild it from the full read set — every read is from the same
+locus, so an assembly is not strictly necessary. See
+[When assembly yields nothing](#when-assembly-yields-nothing).
 
 Either way exactly one draft per sample continues to polishing. (Note that
 miniasm's own default minimum overlap span is 2000 bp, sized for genomes; the
@@ -221,7 +224,7 @@ built, because the two preparations produce different kinds of reads.
 | Length filter | `amplicon_min - length_pad` to `amplicon_max + length_pad` | `rapid_min_length` to `amplicon_max + length_pad` |
 | Primer trimming | On the **reads**, before consensus building | On the finished **consensus** (`07b_primer_trim/`) |
 | Read orientation | From the primers, via `cutadapt --revcomp` | Not needed — overlap assembly handles both strands itself |
-| Consensus | miniasm, falling back to spoa | miniasm only, **no spoa fallback** |
+| Consensus | miniasm, falling back to spoa | miniasm, falling back to the longest read as a draft (`--rapid_fallback`); never spoa |
 | Reads per sample into consensus | `downsample_reads` (300) | `downsample_reads_rapid` (2000) |
 
 ### Why rapid needs its own route
@@ -476,6 +479,9 @@ You need it when:
 | `--min_reads_for_assembly` | `20` | — | Below this read count a sample skips miniasm and goes straight to spoa. |
 | `--downsample_reads` | `300` | — | Cap on reads fed into consensus building per sample. Polishing still uses all trimmed reads. |
 | `--downsample_reads_rapid` | `2000` | — | **rapid only.** Replaces `--downsample_reads`. Assembling fragments needs more depth than a POA of full-length reads: every position has to be covered by enough overlapping pieces. |
+| `--miniasm_min_span` | `null` *(derived)* | — | miniasm `-s`. Unset, it is half of `--amplicon_min`, or half of `--rapid_min_length` under rapid prep. Raise it when an assembly comes back empty despite plenty of overlaps — see [When assembly yields nothing](#when-assembly-yields-nothing). |
+| `--miniasm_min_coverage` | `2` | — | miniasm `-c`. Low because an amplicon pileup is shallow next to a genome assembly. |
+| `--rapid_fallback` | `longest-read` | — | **rapid only.** What to do when assembly yields no contig: `longest-read` uses the sample's longest read as a draft, `none` drops the sample. |
 | `--consensus_primer_min_overlap` | `3` | — | **rapid only.** Minimum primer overlap when trimming the finished consensus rather than the reads — much lower than `--primer_min_overlap`, because an assembly often stops partway into the primer. |
 | **ITSx** | | | |
 | `--itsx_taxon` | `fungi` | — | ITSx `-t` profile. Only relevant when `--region_type` is `ITS`. |
@@ -679,8 +685,9 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `03_trim_adapters/` *(per sample)* | `<sample>.porechop.fastq.gz` — sequencing adapters/barcodes removed. |
 | `04_length_filter/` *(per sample)* | `<sample>.filtered.fastq.gz` — inside the padded length window and above the quality floor. |
 | `05_primer_trim/` *(per sample)* | **ligation only.** `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. Absent under rapid prep, which does not trim the reads. |
-| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig. Under ligation prep **empty is normal**; that sample fell back to spoa. Under rapid prep empty means the sample was dropped, since there is no fallback. |
+| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig, and `<sample>.miniasm.log`, which is miniasm's own per-filter report plus the parameters used, the overlap count from minimap2 and the number of unitigs. **Empty fasta is normal**: under ligation that sample fell back to spoa, under rapid to its longest read. The log says why. |
 | `06b_spoa/` *(per sample)* | **ligation only.** `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
+| `06c_longest_read/` *(per sample)* | **rapid only.** `<sample>.backbone.fasta` and `<sample>.backbone.txt` — the draft used when assembly produced nothing, and a report of its length against the expected amplicon. Read that report: the consensus cannot be longer than this. |
 | `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the polished consensus, header `><sample>_<run name>`. Under **ligation** prep this is the finished sequence (already primer-free and oriented, both done at the read level in stage 05), and the final output whenever `--region_type` is not `ITS`. Under **rapid** prep it still carries its primers — `07b_primer_trim/` holds the finished sequence. |
 | `07b_primer_trim/` *(per sample)* | **rapid only.** `<sample>.trimmed.fasta` — the consensus with primers removed and orientation settled, plus the cutadapt log. This is the finished sequence under rapid prep. |
 | `08_itsx/` *(per sample)* | ITSx results, see below. Only when `--region_type` is `ITS`. |
@@ -807,6 +814,45 @@ samtools index highmapq.bam
 # Soft-clipping at the ends, which flags a consensus that over-ran its reads
 samtools view <sample>.consensus.bam | awk '{print $6}' | grep -c 'S'
 ```
+
+---
+
+## When assembly yields nothing
+
+Overlap assembly coming back empty is the usual way a rapid-prep sample fails,
+and it is not always a shortage of data. On a real sample: minimap2 produced
+**1.2 million overlaps from 1,957 reads** (~620 per read), miniasm's selection
+filters kept **1,940 of those 1,957 sequences**, graph cleaning ran — and no
+unitig came out. There was no lack of overlap; the graph was simply too dense
+to resolve.
+
+That happens when the minimum overlap is far below the typical read length. For
+rapid prep it is derived from `--rapid_min_length`, your *floor* (200 bp →
+`-s 100`), not from the typical fragment, so every pair of reads sharing 100 bp
+becomes an edge. `--miniasm_min_span` overrides it; something near half the
+*typical* fragment length is a sensible first try.
+
+`06a_miniasm/<sample>/<sample>.miniasm.log` is where to look. It carries
+miniasm's own per-step counts, the parameters used, the overlap record count
+and the number of unitigs, so an empty assembly explains itself without digging
+through Nextflow work directories.
+
+### The fallback
+
+Under rapid prep a failed assembly no longer drops the sample. Because every
+read comes from the same locus, an assembly is not strictly required: the
+longest read is used as a draft, and racon (twice) and medaka rebuild it base
+by base from the full read set. Transposase cutting is random, so the tail of
+the length distribution usually holds reads that escaped it and span most of
+the amplicon.
+
+The limitation is real and reported rather than hidden: **racon and medaka
+correct a draft, they never extend it**, so the consensus can be no longer than
+that one read. `06c_longest_read/<sample>/<sample>.backbone.txt` states the
+backbone length against the expected amplicon size. If it is well short, the
+sequence is a fragment of the target, not the whole product — check it before
+using it. `--rapid_fallback none` restores the old behaviour of dropping the
+sample.
 
 ---
 
