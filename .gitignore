@@ -1,5 +1,7 @@
 work/
 results/
+out/
+pipeline_info/
 .nextflow/
 .nextflow.log*
 .conda-envs/
