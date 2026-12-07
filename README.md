@@ -489,13 +489,58 @@ over a parameter.
 
 The settings that genuinely change between amplicons and projects — length
 window, primers, region type, barcoding kit — can be bundled into one `.toml`
-file instead of being passed as separate flags. Copy
-`assets/sample_config.example.toml`, rename it per project, edit it, and pass it
-in:
+file instead of being passed as separate flags.
+
+#### Where to keep it
+
+**Never edit `assets/sample_config.example.toml` itself.** It is tracked by
+git, so editing it in place makes every later `git pull` refuse to merge — and
+because a pull is all-or-nothing, that silently leaves your checkout on old
+code instead of failing visibly. Copy it. `configs/` and any `*.local.toml`
+are gitignored, so either of these is safe:
 
 ```bash
-nextflow run main.nf --sample_config my_16S_run.toml --input_dir ... --medaka_model ...
+mkdir -p configs
+cp assets/sample_config.example.toml configs/ITS_20260814.toml
+# then edit configs/ITS_20260814.toml
 ```
+
+One file per run also makes the config a record of what that run actually used.
+
+#### Passing it
+
+A relative path is resolved against the directory you **launch Nextflow from**,
+not the directory `main.nf` lives in. Those coincide only if you `cd` into the
+repo first:
+
+```bash
+cd ~/projects/ONT-ITS-amplicon-sequencing
+nextflow run main.nf --sample_config configs/ITS_20260814.toml --input_dir ...
+```
+
+Launch from anywhere else and the same relative path quietly looks in the wrong
+place:
+
+```bash
+cd ~/somewhere-else
+nextflow run ~/projects/ONT-ITS-amplicon-sequencing/main.nf \
+  --sample_config configs/ITS_20260814.toml ...
+# looked for in ~/somewhere-else/configs/ — not in the repo
+```
+
+In a wrapper script, use an absolute path and it cannot go wrong:
+
+```bash
+REPO=$HOME/projects/ONT-ITS-amplicon-sequencing
+nextflow run "$REPO/main.nf" \
+  --sample_config "$REPO/configs/ITS_20260814.toml" \
+  --input_dir ...
+```
+
+A wrong path fails immediately with `--sample_config file not found: <path>`,
+so a typo is loud. What is **not** loud is leaving `--sample_config` off
+altogether: the file is simply never read and every value comes from
+`nextflow.config`.
 
 ```toml
 [amplicon]
