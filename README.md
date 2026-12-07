@@ -694,6 +694,7 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `09_mapping/` *(per sample)* | All trimmed reads mapped back onto that sample's finished consensus — see below. |
 | `09_mapping/consensus_read_support.tsv` | One row per sample: read support, coverage and mapping quality for the whole run in one table. |
 | `multiqc/` | `<run name>_multiqc_report.html` — NanoPlot, cutadapt and samtools stats for all samples side by side. |
+| `pipeline_info/` | What produced this result: the run manifest, effective parameters, a copy of the `.toml` used, and Nextflow's execution report, timeline, trace and DAG — see [Versions and reproducing a run](#versions-and-reproducing-a-run). |
 
 ### `08_itsx/<sample>/`
 
@@ -853,6 +854,89 @@ backbone length against the expected amplicon size. If it is well short, the
 sequence is a fragment of the target, not the whole product — check it before
 using it. `--rapid_fallback none` restores the old behaviour of dropping the
 sample.
+
+---
+
+## Versions and reproducing a run
+
+Every run writes a `pipeline_info/` folder into its `--outdir`, so a result
+folder on its own says what produced it:
+
+| File | Contents |
+|---|---|
+| `run_manifest.txt` | Pipeline version, git commit, branch and whether the working tree was clean; Nextflow version; the full command line; the library prep and medaka model actually used; and every **effective** parameter after the `.toml` was applied |
+| `params.json` | The same parameters, machine-readable |
+| `sample_config.used.toml` | A copy of the `.toml` that was passed, so the run does not depend on that file still existing or being unedited |
+| `report_<timestamp>.html` | Nextflow's execution report — per-process runtime, CPU and memory |
+| `timeline_<timestamp>.html` | When each task ran |
+| `trace_<timestamp>.txt` | One row per task: status, exit code, duration, work directory |
+| `dag_<timestamp>.html` | The workflow graph as it ran, including which prep route was taken |
+
+The manifest records the parameters **after** `--sample_config` was applied, so
+it is also the quickest way to confirm a `.toml` took effect: if it says
+`library prep : ligation` while your file says `prep = "rapid"`, the file was
+not read.
+
+### Watch for this line
+
+```
+working tree       : MODIFIED -- uncommitted changes, so this exact code is not
+                     recoverable from the commit alone
+```
+
+The commit is recorded, but your edits on top of it are not. If a run matters,
+commit before launching it.
+
+### Tagging a release
+
+The pipeline version in `run_manifest.txt` comes from `manifest.version` in
+`nextflow.config`. Bump it and tag the same commit, so the version in a result
+folder always corresponds to a tag you can check out:
+
+```bash
+# 1. set manifest.version in nextflow.config, e.g. 1.1.0
+# 2. commit it
+git commit -am "Release 1.1.0"
+# 3. tag that commit and push the tag
+git tag -a v1.1.0 -m "Release 1.1.0"
+git push origin v1.1.0
+```
+
+Tags are visible on GitHub under **Releases → Tags**, and you can promote any
+tag to a full Release there (title + notes) if you want one.
+
+### Re-running an old version
+
+**Use a worktree.** It checks out the old version into a *separate folder*
+without touching your working copy, so your current checkout stays where it is:
+
+```bash
+cd ~/projects/ONT-ITS-amplicon-sequencing
+git fetch --tags
+git worktree add ../pipeline-v1.0.0 v1.0.0
+
+nextflow run ~/projects/pipeline-v1.0.0/main.nf \
+  --input_dir ... --outdir ... -work-dir ...
+```
+
+Remove it when finished with `git worktree remove ../pipeline-v1.0.0`.
+
+A commit works in place of a tag, which is what the last line of every run
+manifest gives you:
+
+```bash
+git worktree add ../pipeline-1a28dae 1a28dae
+```
+
+Two things that do **not** make a run reproducible on their own:
+
+- **`git checkout v1.0.0`** works but moves your main checkout to a detached
+  HEAD, which is easy to forget you are in. The worktree avoids that.
+- **Conda environments are not pinned.** `.conda-envs/` is built from
+  unversioned specs like `bioconda::medaka`, so rebuilding it later can give
+  newer tool versions even at the same pipeline commit. The existing cache
+  keeps old runs consistent, which is another reason not to delete it. Pinning
+  tool versions in the modules would close this gap — not done yet.
 
 ---
 

@@ -217,6 +217,99 @@ def detectBasecallModel(fastqDir) {
     return [model: model, header: firstHeader]
 }
 
+// ---- Run provenance --------------------------------------------------------
+// workflow.commitId and workflow.revision are null unless the pipeline was
+// launched as `nextflow run <repo>`, which is not how a local checkout is run,
+// so the git state is read directly. Note that .execute() does NOT throw on a
+// non-zero exit: a missing repo returns empty output, which would otherwise
+// read as a clean tree.
+def runGit(dir, List args) {
+    try {
+        def cmd = ['git', '-C', dir.toString()] + args
+        def proc = cmd.execute()
+        def out = proc.text
+        proc.waitFor()
+        return proc.exitValue() == 0 ? out.trim() : null
+    }
+    catch (Exception e) {
+        return null
+    }
+}
+
+def gitInfo(dir) {
+    def sha = runGit(dir, ['rev-parse', '--short', 'HEAD'])
+    if (!sha) {
+        return [sha: 'not a git checkout', describe: 'n/a', branch: 'n/a', tree: 'n/a']
+    }
+    def status = runGit(dir, ['status', '--porcelain'])
+    return [
+        sha     : sha,
+        describe: runGit(dir, ['describe', '--tags', '--always', '--dirty']) ?: sha,
+        branch  : runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) ?: 'unknown',
+        tree    : (status == null) ? 'unknown'
+                                   : (status ? 'MODIFIED -- uncommitted changes, so this exact code is not recoverable from the commit alone' : 'clean')
+    ]
+}
+
+// Writes pipeline_info/ at the start of the run: the version and git state of
+// the code, the command line, every resolved parameter, and a copy of the
+// .toml if one was given. The point is that a result folder on its own is
+// enough to say what produced it -- and that the params recorded are the
+// EFFECTIVE ones, after the .toml has been applied.
+def writeRunManifest(medakaModel) {
+    def infoDir = file("${params.outdir}/pipeline_info")
+    infoDir.mkdirs()
+    def g = gitInfo(workflow.projectDir)
+
+    def lines = []
+    lines << "# Run manifest"
+    lines << "# Everything needed to identify, and re-run, what produced this result."
+    lines << ""
+    lines << "run name           : ${workflow.runName}"
+    lines << "started            : ${workflow.start}"
+    lines << ""
+    lines << "pipeline           : ${workflow.manifest.name} ${workflow.manifest.version ?: '(unversioned)'}"
+    lines << "git commit         : ${g.sha}"
+    lines << "git describe       : ${g.describe}"
+    lines << "git branch         : ${g.branch}"
+    lines << "working tree       : ${g.tree}"
+    lines << ""
+    lines << "nextflow version   : ${nextflow.version}"
+    lines << "profile            : ${workflow.profile}"
+    lines << "command line       : ${workflow.commandLine}"
+    lines << ""
+    lines << "library prep       : ${params.library_prep}"
+    lines << "medaka model       : ${medakaModel}"
+    lines << "sample config      : ${params.sample_config ?: '(none -- all values from nextflow.config)'}"
+    lines << ""
+    lines << "launch dir         : ${workflow.launchDir}"
+    lines << "project dir        : ${workflow.projectDir}"
+    lines << "work dir           : ${workflow.workDir}"
+    lines << "output dir         : ${params.outdir}"
+    lines << ""
+    lines << "# Effective parameters, after any --sample_config was applied."
+    lines << "# Also machine-readable in params.json beside this file."
+    params.sort { it.key }.each { k, v ->
+        lines << "  ${k.padRight(30)} = ${v}"
+    }
+    lines << ""
+    lines << "# To re-run this exact version, see 'Versions and reproducing a run'"
+    lines << "# in the README. In short:"
+    lines << "#   git worktree add ../pipeline-${g.describe} ${g.sha}"
+
+    infoDir.resolve('run_manifest.txt').text = lines.join('\n') + '\n'
+    infoDir.resolve('params.json').text =
+        groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(params)) + '\n'
+
+    if (params.sample_config) {
+        def src = file(params.sample_config)
+        if (src.exists()) {
+            infoDir.resolve('sample_config.used.toml').text = src.text
+        }
+    }
+    return g
+}
+
 workflow {
 
     // --sample_config is applied in nextflow.config, before the run starts --
@@ -290,6 +383,11 @@ workflow {
         medakaModel = "${params.dorado_model}:consensus"
         log.info "medaka model: derived from --dorado_model '${params.dorado_model}'; medaka will map it to its matching consensus model"
     }
+
+    // ---- Record what is about to run --------------------------------------
+    gitState = writeRunManifest(medakaModel)
+    log.info "pipeline version: ${workflow.manifest.version ?: 'unversioned'} (git ${gitState.describe}, tree ${gitState.tree})"
+    log.info "provenance written to ${params.outdir}/pipeline_info/"
 
     if (barcodeDirs) {
         // Already split into per-barcode subfolders by MinKNOW -- just
