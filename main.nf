@@ -216,55 +216,13 @@ def detectBasecallModel(fastqDir) {
     return [model: model, header: firstHeader]
 }
 
-// Minimal TOML reader for --sample_config: flat key = value pairs, [section]
-// headers used only for readability (ignored -- all keys land in one flat
-// map), '#' comments (full-line or trailing), double-quoted strings, and
-// bare integers. That's the entire subset our config schema needs; this is
-// not a general-purpose TOML parser.
-def parseToml(String path) {
-    def result = [:]
-    def f = file(path)
-    if (!f.exists()) {
-        error "--sample_config file not found: ${path}"
-    }
-    f.toFile().eachLine { rawLine ->
-        def line = rawLine.trim()
-        if (!line || line.startsWith('#') || line.startsWith('[')) {
-            return
-        }
-        def parts = line.split('=', 2)
-        if (parts.size() != 2) {
-            return
-        }
-        def key = parts[0].trim()
-        def rawValue = parts[1].trim().replaceAll(/\s+#.*$/, '')
-        def value
-        if (rawValue ==~ /^".*"$/) {
-            value = rawValue[1..-2]
-        } else if (rawValue ==~ /^-?\d+$/) {
-            value = rawValue as Integer
-        } else {
-            value = rawValue
-        }
-        result[key] = value
-    }
-    return result
-}
-
 workflow {
 
-    // ---- Optional TOML config: overrides the relevant params if given ----
-    if (params.sample_config) {
-        def cfg = parseToml(params.sample_config)
-        if (cfg.length_min)  params.amplicon_min    = cfg.length_min
-        if (cfg.length_max)  params.amplicon_max    = cfg.length_max
-        if (cfg.fwd_name)    params.primer_fwd_name = cfg.fwd_name
-        if (cfg.fwd_seq)     params.primer_fwd_seq  = cfg.fwd_seq
-        if (cfg.rev_name)    params.primer_rev_name = cfg.rev_name
-        if (cfg.rev_seq)     params.primer_rev_seq  = cfg.rev_seq
-        if (cfg.kit)         params.barcode_kit     = cfg.kit
-        if (cfg.region_type) params.region_type     = cfg.region_type
-        if (cfg.prep)        params.library_prep   = cfg.prep
+    // --sample_config is applied in nextflow.config, before the run starts --
+    // `params` cannot be changed from here. All this does is report a bad path
+    // clearly, since the config deliberately ignores a file it cannot find.
+    if (params.sample_config && !file(params.sample_config).exists()) {
+        error "--sample_config file not found: ${params.sample_config}"
     }
 
     if (!params.input_dir) {

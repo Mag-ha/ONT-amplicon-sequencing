@@ -575,10 +575,16 @@ How it behaves:
 
 - **Every key is optional.** Anything left out keeps the default from
   `nextflow.config`.
-- **The file wins over the CLI.** It is applied at the start of the workflow, so
-  a key present in the file overrides both the default *and* an equivalent
-  `--flag` passed on the same command line. Leave a key out of the file if you
-  want a one-off CLI override to take effect for that run.
+- **A CLI flag wins over the file.** Precedence is
+  `--flag` > `.toml` > `nextflow.config` default, so passing
+  `--library_prep ligation` alongside a `.toml` that says `prep = "rapid"`
+  gives you ligation, while every other key in the file still applies. That
+  makes a one-off override easy: pass the flag, leave the file alone.
+- **The file is read by `nextflow.config`, before the run starts.** That is the
+  only point at which a parameter can still be set: `params` is immutable once
+  the workflow is executing, so a `params.x = ...` assignment inside
+  `workflow {}` is accepted silently and changes nothing. An earlier version of
+  this pipeline did exactly that, which meant every `.toml` key was ignored.
 - **`[section]` headers are cosmetic.** The parser is a small hand-rolled one
   written for exactly this flat schema — double-quoted strings, bare integers,
   `#` comments (full-line or trailing). It is not a general-purpose TOML
