@@ -1,6 +1,12 @@
 process MAP_TO_CONSENSUS {
     tag { "$meta.id" }
-    publishDir { "${params.outdir}/09_mapping/${meta.id}" }, mode: 'copy'
+    // Only the BAM pair is published. coverage/flagstat/stats/support are all
+    // folded into 09_mapping/consensus_read_support.tsv and the MultiQC report,
+    // so publishing them per sample as well was four files repeating one row.
+    // Per-base depth is one samtools command away from the published BAM, so it
+    // is not written either -- see "Taking the BAM further" in the README.
+    publishDir { "${params.outdir}/09_mapping/${meta.id}" }, mode: 'copy', pattern: "*.consensus.bam*"
+    publishDir { "${params.outdir}/09_mapping/${meta.id}" }, mode: 'copy', pattern: "*.mapping.skipped.txt"
     conda 'bioconda::minimap2 bioconda::samtools'
 
     input:
@@ -8,10 +14,12 @@ process MAP_TO_CONSENSUS {
 
     output:
     tuple val(meta), path("${meta.id}.consensus.bam"), path("${meta.id}.consensus.bam.bai"), emit: bam, optional: true
+    // .stats and .flagstat are exactly the filename patterns MultiQC's samtools
+    // modules look for, and they leave a clean sample name once MultiQC strips
+    // the extension -- "barcode01", not "barcode01.samtools-stats".
+    path "${meta.id}.stats",               emit: stats,    optional: true
+    path "${meta.id}.flagstat",            emit: flagstat, optional: true
     path "${meta.id}.coverage.tsv",        emit: coverage, optional: true
-    path "${meta.id}.depth.tsv.gz",        emit: depth,    optional: true
-    path "${meta.id}.flagstat.txt",        emit: flagstat, optional: true
-    path "${meta.id}.samtools-stats.txt",  emit: stats,    optional: true
     path "${meta.id}.support.tsv",         emit: support,  optional: true
     path "${meta.id}.mapping.skipped.txt", emit: skipped,  optional: true
 
@@ -41,12 +49,10 @@ process MAP_TO_CONSENSUS {
     # Per-contig: length, reads mapped, % covered, mean depth, mean MAPQ.
     samtools coverage ${meta.id}.consensus.bam > ${meta.id}.coverage.tsv
 
-    # Per-base depth, -a so zero-depth positions are kept and gaps are visible.
-    samtools depth -a ${meta.id}.consensus.bam | gzip > ${meta.id}.depth.tsv.gz
-
-    # Both are MultiQC-parseable, so they also land in the cross-sample report.
-    samtools flagstat ${meta.id}.consensus.bam > ${meta.id}.flagstat.txt
-    samtools stats    ${meta.id}.consensus.bam > ${meta.id}.samtools-stats.txt
+    # Both are MultiQC-parseable, and are the reason the mapping numbers appear
+    # per sample in the report. Not published: the report is where they are read.
+    samtools flagstat ${meta.id}.consensus.bam > ${meta.id}.flagstat
+    samtools stats    ${meta.id}.consensus.bam > ${meta.id}.stats
 
     # One row per sample for the combined table.
     #

@@ -697,7 +697,7 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `09_mapping/` *(per sample)* | All trimmed reads mapped back onto that sample's finished consensus — see below. |
 | `09_mapping/consensus_read_support.tsv` | One row per sample: read support, coverage, mapping quality and a `verdict` column for the whole run in one table. |
 | `09_mapping/consensus_qc_flagged.txt` | The samples whose own reads do not support their consensus, with the reason. **Check this before using any sequence.** |
-| `multiqc/` | `<run name>_multiqc_report.html` — NanoPlot, cutadapt and samtools stats for all samples side by side. |
+| `multiqc/` | `<run name>_multiqc_report.html` — NanoPlot, cutadapt and samtools stats for all samples side by side, plus a **Consensus read support** table carrying the same per-sample mapping numbers and QC verdict as `consensus_read_support.tsv`. |
 | `pipeline_info/` | What produced this result: the run manifest, effective parameters, a copy of the `.toml` used, and Nextflow's execution report, timeline, trace and DAG — see [Versions and reproducing a run](#versions-and-reproducing-a-run). |
 
 ### `08_itsx/<sample>/`
@@ -729,7 +729,7 @@ rather than aborting the run.
 
 ---
 
-### `09_mapping/<sample>/`
+### `09_mapping/`
 
 All of the reads the sample carried into consensus building — primer-trimmed
 and oriented under ligation prep, length- and quality-filtered only under rapid
@@ -738,13 +738,16 @@ sorted and indexed.
 
 | File | Contents |
 |---|---|
-| `<sample>.consensus.bam` + `.bam.bai` | Sorted, indexed alignments. The starting point for any further samtools work, or for loading into IGV/Tablet against the consensus FASTA in `07_medaka/`. |
-| `<sample>.coverage.tsv` | `samtools coverage`: consensus length, reads mapped, percent of bases covered, mean depth, mean base quality, mean MAPQ. |
-| `<sample>.depth.tsv.gz` | `samtools depth -a`: depth at every position, zero-depth positions included so gaps and weak ends are visible. |
-| `<sample>.flagstat.txt` | `samtools flagstat`: mapped / unmapped / secondary / supplementary record counts. |
-| `<sample>.samtools-stats.txt` | `samtools stats`: full summary, also what MultiQC reads. |
-| `<sample>.support.tsv` | This sample's single row of the run-wide table below. |
-| `<sample>.mapping.skipped.txt` | Written instead of the above when the consensus was empty, so one failed sample cannot abort the run. |
+| `<sample>/<sample>.consensus.bam` + `.bam.bai` | Sorted, indexed alignments. The starting point for any further samtools work, or for loading into IGV/Tablet against the consensus FASTA in `07_medaka/`. |
+| `<sample>/<sample>.mapping.skipped.txt` | Written instead when the consensus was empty, so one failed sample cannot abort the run. |
+| `consensus_read_support.tsv` | One row per sample — see below. |
+| `consensus_qc_flagged.txt` | The samples whose own reads do not support their consensus, with the reason. **Check this before using any sequence.** |
+
+That is deliberately all. `samtools coverage`, `flagstat` and `stats` are still
+run — their numbers are what fill the support table and the MultiQC report —
+but publishing them per sample as well meant four files restating a single row.
+Per-base depth is one command away from the published BAM, so it is not written
+either; see [Taking the BAM further](#taking-the-bam-further).
 
 **Why a fresh alignment rather than reuse an existing BAM?** The draft was
 built from at most `--downsample_reads` reads (`--downsample_reads_rapid` under
@@ -801,9 +804,12 @@ available. A few that fit this data:
 ```bash
 cd results/<run>/09_mapping/<sample>
 
+# Per-base depth, zero-depth positions included so gaps are visible
+samtools depth -a <sample>.consensus.bam > depth.tsv
+
 # Depth at one region, and the deepest positions
 samtools depth -r "<consensus>:1-100" <sample>.consensus.bam
-zcat <sample>.depth.tsv.gz | sort -k3,3nr | head
+samtools depth -a <sample>.consensus.bam | sort -k3,3nr | head
 
 # Per-position pileup against the consensus the BAM was mapped to
 # (always 07_medaka/, including under rapid prep)

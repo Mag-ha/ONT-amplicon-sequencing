@@ -574,7 +574,7 @@ workflow {
     // reported, plus a sorted+indexed BAM to take into any other samtools or
     // genome-browser work. Independent of ITSx -- it runs either way.
     MAP_TO_CONSENSUS(ch_medaka_out.join(ch_trimmed))
-    MAPPING_SUMMARY(MAP_TO_CONSENSUS.out.support.collect())
+    ch_mapping_summary = MAPPING_SUMMARY(MAP_TO_CONSENSUS.out.support.collect())
 
     // ---- 10. Aggregate report ----------------------------------------------
     // MultiQC parses samtools stats and flagstat natively, so the mapping
@@ -584,6 +584,7 @@ workflow {
         .mix(ch_cutadapt_log)
         .mix(MAP_TO_CONSENSUS.out.stats)
         .mix(MAP_TO_CONSENSUS.out.flagstat)
+        .mix(ch_mapping_summary.mqc)
         .collect()
     MULTIQC(ch_multiqc_files)
 }

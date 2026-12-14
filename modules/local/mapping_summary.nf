@@ -5,8 +5,9 @@ process MAPPING_SUMMARY {
     path support_rows
 
     output:
-    path "consensus_read_support.tsv", emit: summary
-    path "consensus_qc_flagged.txt",   emit: flagged
+    path "consensus_read_support.tsv",   emit: summary
+    path "consensus_qc_flagged.txt",     emit: flagged
+    path "consensus_support_mqc.tsv",    emit: mqc
 
     script:
     // One table for the whole run, so read support can be compared across
@@ -53,5 +54,24 @@ process MAPPING_SUMMARY {
             echo "(none -- every consensus is supported by its reads)"
         fi
     } > consensus_qc_flagged.txt
+
+    # Same table again as MultiQC custom content. The leading #-comment block is
+    # MultiQC's own embedded-config format, and the *_mqc.tsv suffix is what
+    # makes it pick the file up. This puts consensus length, read support,
+    # coverage and the QC verdict in the report next to the read QC, rather than
+    # only in a TSV nobody opens.
+    {
+        echo "# id: 'consensus_support'"
+        echo "# section_name: 'Consensus read support'"
+        # No apostrophe in the description: MultiQC parses this block as YAML,
+        # and an escaped quote inside a single-quoted scalar ends the string
+        # early, which makes it reject the whole file.
+        echo "# description: 'All reads that went into consensus building, mapped back onto the polished consensus of each sample. A consensus its own reads do not support is usually a mosaic built on a chimeric draft.'"
+        echo "# plot_type: 'table'"
+        echo "# pconfig:"
+        echo "#     id: 'consensus_support_table'"
+        echo "#     namespace: 'Consensus'"
+        cut -f1,3,4,5,6,7,8,9,10 consensus_read_support.tsv
+    } > consensus_support_mqc.tsv
     """
 }
