@@ -919,22 +919,35 @@ cannot record edits sitting on top of one. A run started with a modified
 working tree says so twice — in the manifest:
 
 ```
-working tree       : MODIFIED -- uncommitted changes, so this exact code is not
+working tree       : MODIFIED -- tracked files changed, so this exact code is not
                      recoverable from the commit alone
+untracked files    : 0
 ```
 
 and as a warning on the console as the run starts:
 
 ```
-WARN: uncommitted changes in <projectDir> -- the commit recorded in the run
-manifest does NOT contain the code being run. Commit before a run you intend
-to keep.
+WARN: 1 tracked file(s) modified in <projectDir> -- the commit recorded in the
+run manifest does NOT contain the code being run. Run `git status --short` to
+see them, and commit before a run you intend to keep.
 ```
+
+`git status --short` then shows what to deal with:
+
+| Marker | Meaning | What to do |
+|---|---|---|
+| ` M <file>` | A tracked file was edited | `git commit -am "..."` to keep the change, or `git restore <file>` to drop it |
+| `?? <file>` | Untracked, not in any commit | Usually harmless — a log or scratch file. Add it to `.gitignore`, delete it, or commit it if it belongs |
+
+**Untracked files do not set the tree to MODIFIED**, since they normally have
+no bearing on what ran; they are counted in the manifest instead. The one
+exception is an untracked `.nf` or `.config`, which gets its own warning,
+because a module can be included from one and it exists in no commit.
 
 If the checkout is clean but sits past the matching tag, the run prints a
 quieter note instead, saying it is traceable by commit rather than by version
-number. Nothing is blocked either way; both are just there so a run cannot
-quietly become unreproducible.
+number. Nothing is blocked in any of these cases; they are there so a run
+cannot quietly become unreproducible.
 
 ### Which version produced a result
 
