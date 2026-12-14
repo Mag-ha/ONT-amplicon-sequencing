@@ -1232,6 +1232,12 @@ If the files it wrote are `.bam` rather than `.fastq`, `--emit-fastq` is not
 doing what this module assumes — confirm against `dorado demux --help` for your
 installed version.
 
+A third cause applied before 1.3.1: dorado nests its output one directory below
+`--output-dir`, and the output glob only looked at the top level, so the
+per-barcode files existed but were never matched. If you are on an earlier
+version, that is likely what you are seeing — the recursive listing in the
+error message shows the files sitting in a subfolder.
+
 Note this path only runs when the input is **not** already split per sample. A
 MinKNOW run that already demultiplexed into per-barcode folders never reaches
 it.
@@ -1302,9 +1308,11 @@ rm -rf .nextflow .nextflow.log*   # frees your run names for reuse
     per-barcode file is written. Keeping the primers matters too: cutadapt
     needs them to orient reads under ligation prep. Adapters come off later in
     `porechop_abi`, and demux trims the barcodes itself.
-  - **Demux** extracts the `barcodeNN` id from Dorado's output filenames by
-    regex, which handles its usual `<kit>_barcodeNN.fastq` naming; check it
-    against a real run the first time.
+  - **Demux** writes into a *nested* folder under `--output-dir` (its own help
+    calls that directory "the root of the nested output folder structure"), so
+    the output glob is recursive. The `barcodeNN` sample id is extracted from
+    the filename by regex, which handles Dorado's `<kit>_barcodeNN.fastq`
+    naming.
 - **`modules/local/qcat_demux.nf` is kept as a fallback** for environments where
   Dorado cannot be installed (qcat is on Bioconda, needs no external binary).
   It is not exercised by any run, so treat it as untested.
