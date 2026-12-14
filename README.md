@@ -1214,6 +1214,29 @@ its progress output. Nextflow publishes nothing from a failed task, so when
 the process fails that log stays in the work directory — `.command.err` is
 what to read.
 
+### `DORADO_DEMUX ... missing output file 'demux_out/*barcode*.fastq'`
+
+dorado exited successfully but wrote nothing matching that pattern. The process
+now fails with an explanation instead, and
+`01_demux/dorado_demux.log` lists what it actually wrote. The two usual causes:
+
+- **The reads no longer carry barcodes.** If this pipeline did the basecalling,
+  `dorado basecaller` may have trimmed the adapters and barcodes off. ONT's own
+  documentation warns that trimming before demultiplexing *"could prevent
+  demultiplexing from working properly"*. Check `dorado basecaller --help` for a
+  no-trim option, or let dorado classify during basecalling, which it supports
+  via a kit name on the basecaller itself.
+- **`--barcode_kit` is not the kit that was used**, so nothing matches and every
+  read lands in `unclassified`.
+
+If the files it wrote are `.bam` rather than `.fastq`, `--emit-fastq` is not
+doing what this module assumes — confirm against `dorado demux --help` for your
+installed version.
+
+Note this path only runs when the input is **not** already split per sample. A
+MinKNOW run that already demultiplexed into per-barcode folders never reaches
+it.
+
 ### A sample has no output at all
 
 Under **ligation** prep it most likely lost every read at primer trimming,
