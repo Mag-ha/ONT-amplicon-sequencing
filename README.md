@@ -901,15 +901,29 @@ it is also the quickest way to confirm a `.toml` took effect: if it says
 `library prep : ligation` while your file says `prep = "rapid"`, the file was
 not read.
 
-### Watch for this line
+### The one habit that makes this work
+
+**Commit before a run you intend to keep.** The manifest records a commit; it
+cannot record edits sitting on top of one. A run started with a modified
+working tree says so twice — in the manifest:
 
 ```
 working tree       : MODIFIED -- uncommitted changes, so this exact code is not
                      recoverable from the commit alone
 ```
 
-The commit is recorded, but your edits on top of it are not. If a run matters,
-commit before launching it.
+and as a warning on the console as the run starts:
+
+```
+WARN: uncommitted changes in <projectDir> -- the commit recorded in the run
+manifest does NOT contain the code being run. Commit before a run you intend
+to keep.
+```
+
+If the checkout is clean but sits past the matching tag, the run prints a
+quieter note instead, saying it is traceable by commit rather than by version
+number. Nothing is blocked either way; both are just there so a run cannot
+quietly become unreproducible.
 
 ### Tagging a release
 
@@ -918,13 +932,18 @@ The pipeline version in `run_manifest.txt` comes from `manifest.version` in
 folder always corresponds to a tag you can check out:
 
 ```bash
-# 1. set manifest.version in nextflow.config, e.g. 1.1.0
+# 1. set manifest.version in nextflow.config, e.g. 1.2.0
 # 2. commit it
-git commit -am "Release 1.1.0"
-# 3. tag that commit and push the tag
-git tag -a v1.1.0 -m "Release 1.1.0"
-git push origin v1.1.0
+git commit -am "Release 1.2.0"
+# 3. tag that commit and push both
+git tag -a v1.2.0 -m "Release 1.2.0"
+git push origin claude/nanopore-amplicon-pipeline-exeple
+git push origin v1.2.0
 ```
+
+Keeping `manifest.version` and the tag in step is what makes the version
+number in a result folder mean something. If they drift, the run says so (see
+above) and the commit remains authoritative.
 
 Tags are visible on GitHub under **Releases → Tags**, and you can promote any
 tag to a full Release there (title + notes) if you want one.
@@ -937,13 +956,13 @@ without touching your working copy, so your current checkout stays where it is:
 ```bash
 cd ~/projects/ONT-ITS-amplicon-sequencing
 git fetch --tags
-git worktree add ../pipeline-v1.0.0 v1.0.0
+git worktree add ../pipeline-v1.1.0 v1.1.0
 
-nextflow run ~/projects/pipeline-v1.0.0/main.nf \
+nextflow run ~/projects/pipeline-v1.1.0/main.nf \
   --input_dir ... --outdir ... -work-dir ...
 ```
 
-Remove it when finished with `git worktree remove ../pipeline-v1.0.0`.
+Remove it when finished with `git worktree remove ../pipeline-v1.1.0`.
 
 A commit works in place of a tag, which is what the last line of every run
 manifest gives you:

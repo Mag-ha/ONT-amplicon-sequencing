@@ -389,6 +389,16 @@ workflow {
     log.info "pipeline version: ${workflow.manifest.version ?: 'unversioned'} (git ${gitState.describe}, tree ${gitState.tree})"
     log.info "provenance written to ${params.outdir}/pipeline_info/"
 
+    // A version number is only meaningful if the code matches it. Uncommitted
+    // changes are the case that actually loses work: the manifest records a
+    // commit that does not contain what ran.
+    if (gitState.tree.startsWith('MODIFIED')) {
+        log.warn "uncommitted changes in ${workflow.projectDir} -- the commit recorded in the run manifest does NOT contain the code being run. Commit before a run you intend to keep."
+    }
+    else if (gitState.describe != 'n/a' && gitState.describe != "v${workflow.manifest.version}") {
+        log.info "note: this checkout is at git '${gitState.describe}', not exactly tag v${workflow.manifest.version}. The run manifest records the commit, so the run stays traceable by commit rather than by version number."
+    }
+
     if (barcodeDirs) {
         // Already split into per-barcode subfolders by MinKNOW -- just
         // concatenate each barcode's chunks, no demux tool needed.
