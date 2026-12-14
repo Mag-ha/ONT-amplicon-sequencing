@@ -241,13 +241,22 @@ def gitInfo(dir) {
     if (!sha) {
         return [sha: 'not a git checkout', describe: 'n/a', branch: 'n/a', tree: 'n/a']
     }
-    def status = runGit(dir, ['status', '--porcelain'])
+    // Only TRACKED modifications mean the recorded commit does not contain what
+    // ran. `git status --porcelain` on its own also lists untracked files, so a
+    // stray log or scratch file would otherwise raise the same alarm as an
+    // edited module -- reported separately below instead.
+    def tracked   = runGit(dir, ['status', '--porcelain', '--untracked-files=no'])
+    def untracked = runGit(dir, ['ls-files', '--others', '--exclude-standard'])
+    def untrackedFiles = untracked ? untracked.readLines() : []
     return [
-        sha     : sha,
-        describe: runGit(dir, ['describe', '--tags', '--always', '--dirty']) ?: sha,
-        branch  : runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) ?: 'unknown',
-        tree    : (status == null) ? 'unknown'
-                                   : (status ? 'MODIFIED -- uncommitted changes, so this exact code is not recoverable from the commit alone' : 'clean')
+        sha           : sha,
+        describe      : runGit(dir, ['describe', '--tags', '--always', '--dirty']) ?: sha,
+        branch        : runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) ?: 'unknown',
+        tree          : (tracked == null) ? 'unknown'
+                                          : (tracked ? 'MODIFIED -- tracked files changed, so this exact code is not recoverable from the commit alone' : 'clean'),
+        changedFiles  : tracked ? tracked.readLines().size() : 0,
+        untracked     : untrackedFiles.size(),
+        untrackedCode : untrackedFiles.findAll { it.endsWith('.nf') || it.endsWith('.config') }
     ]
 }
 
@@ -273,6 +282,7 @@ def writeRunManifest(medakaModel) {
     lines << "git describe       : ${g.describe}"
     lines << "git branch         : ${g.branch}"
     lines << "working tree       : ${g.tree}"
+    lines << "untracked files    : ${g.untracked}${g.untrackedCode ? ' (including pipeline code: ' + g.untrackedCode.join(', ') + ')' : ''}"
     lines << ""
     lines << "nextflow version   : ${nextflow.version}"
     lines << "profile            : ${workflow.profile}"
@@ -393,7 +403,12 @@ workflow {
     // changes are the case that actually loses work: the manifest records a
     // commit that does not contain what ran.
     if (gitState.tree.startsWith('MODIFIED')) {
-        log.warn "uncommitted changes in ${workflow.projectDir} -- the commit recorded in the run manifest does NOT contain the code being run. Commit before a run you intend to keep."
+        log.warn "${gitState.changedFiles} tracked file(s) modified in ${workflow.projectDir} -- the commit recorded in the run manifest does NOT contain the code being run. Run `git status --short` to see them, and commit before a run you intend to keep."
+    }
+    else if (gitState.untrackedCode) {
+        // Untracked .nf or .config files are the one untracked case that can
+        // change behaviour, since a module can be included from one.
+        log.warn "untracked pipeline file(s) in ${workflow.projectDir}: ${gitState.untrackedCode.join(', ')} -- not in any commit, so this run is not reproducible from the recorded commit."
     }
     else if (gitState.describe != 'n/a' && gitState.describe != "v${workflow.manifest.version}") {
         log.info "note: this checkout is at git '${gitState.describe}', not exactly tag v${workflow.manifest.version}. The run manifest records the commit, so the run stays traceable by commit rather than by version number."
