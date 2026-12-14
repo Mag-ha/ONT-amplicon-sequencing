@@ -1,13 +1,11 @@
 process DORADO_BASECALL {
     tag "dorado_basecall"
     publishDir "${params.outdir}/00_basecall", mode: 'copy'
-    // samtools comes from conda; Dorado is a standalone ONT binary and is NOT
-    // on Bioconda, so it is called via --dorado_path. Nextflow prepends the
-    // conda env to PATH rather than replacing it, so a dorado already on PATH
-    // still resolves -- but a task shell is NON-INTERACTIVE and does not read
-    // ~/.bashrc, so a dorado put on PATH there is invisible here. Hence the
-    // preflight check below.
-    conda 'bioconda::samtools'
+    // No conda env: dorado writes FASTQ itself via --emit-fastq, so samtools
+    // is not needed. Dorado is a standalone ONT binary, not on Bioconda, and is
+    // called via --dorado_path. A task shell is NON-INTERACTIVE and does not
+    // read ~/.bashrc, so a dorado put on PATH there is invisible here -- hence
+    // the preflight check below.
 
     input:
     path signal_dir
@@ -20,11 +18,19 @@ process DORADO_BASECALL {
     // Only runs when --input_dir holds raw signal (pod5/fast5) and no
     // basecalled fastq -- an existing basecall always wins over redoing it.
     //
-    // Dorado writes BAM to stdout; that is the only output form its own
-    // documentation shows (`dorado basecaller hac pod5s/ > calls.bam`), so the
-    // conversion to fastq goes through samtools rather than an --emit-fastq
-    // flag, which is absent from current Dorado docs. Piping straight through
-    // also avoids materialising a whole run's BAM next to the fastq.
+    // --emit-fastq writes FASTQ to stdout directly. An earlier version piped
+    // dorado's default BAM through `samtools fastq` because the flag is absent
+    // from dorado's README -- but `dorado basecaller --help` lists it, so that
+    // detour only added a conda environment and a pipe for nothing.
+    //
+    // --no-trim is REQUIRED here, not optional. dorado trims barcodes,
+    // adapters and primers by default ("If option is not chosen, trimming of
+    // all three is enabled"), and this process is always followed by
+    // DORADO_DEMUX. Trimmed barcodes leave demux nothing to classify: every
+    // read lands in unclassified and no per-barcode file is written. ONT's own
+    // documentation warns of exactly this. Keeping the primers matters too --
+    // CUTADAPT_TRIM needs them to orient reads under ligation prep. Adapters
+    // are removed later by PORECHOP_ABI, and demux trims the barcodes itself.
     //
     // --device is omitted unless set: Dorado already defaults to multi-GPU
     // `cuda:all` on its own. Set --dorado_device to pick specific GPUs
@@ -61,9 +67,10 @@ process DORADO_BASECALL {
     ${params.dorado_path} basecaller \\
         ${params.dorado_model} \\
         ${signal_dir} \\
+        --no-trim \\
+        --emit-fastq \\
         ${device_opt} \\
         2>> dorado.log \\
-        | samtools fastq - \\
         | gzip > basecalled.fastq.gz
     """
 }

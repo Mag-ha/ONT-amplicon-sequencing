@@ -183,7 +183,8 @@ model Dorado uses also determines the polishing model, so the two stay in step
 
 Tools used, all installed via conda: `nanoplot`, `porechop_abi`, `chopper`,
 `seqkit`, `minimap2`, `miniasm`, `spoa`, `racon`, `medaka`, `cutadapt`, `ITSx`,
-`multiqc` and `samtools`.
+`multiqc` and `samtools`. (Dorado writes FASTQ itself, so the basecalling
+step needs no conda environment at all.)
 
 ### WSL2 setup
 
@@ -1220,12 +1221,10 @@ dorado exited successfully but wrote nothing matching that pattern. The process
 now fails with an explanation instead, and
 `01_demux/dorado_demux.log` lists what it actually wrote. The two usual causes:
 
-- **The reads no longer carry barcodes.** If this pipeline did the basecalling,
-  `dorado basecaller` may have trimmed the adapters and barcodes off. ONT's own
-  documentation warns that trimming before demultiplexing *"could prevent
-  demultiplexing from working properly"*. Check `dorado basecaller --help` for a
-  no-trim option, or let dorado classify during basecalling, which it supports
-  via a kit name on the basecaller itself.
+- **The reads no longer carry barcodes.** `dorado basecaller` trims barcodes,
+  adapters and primers **by default**, which leaves demux nothing to classify.
+  Fixed in 1.3.0 by passing `--no-trim`; if you are on an earlier version, that
+  is the cause. Confirm with `dorado basecaller --help | grep -i trim`.
 - **`--barcode_kit` is not the kit that was used**, so nothing matches and every
   read lands in `unclassified`.
 
@@ -1293,16 +1292,16 @@ rm -rf .nextflow .nextflow.log*   # frees your run names for reuse
   between releases, and these two processes only run when the input is not
   already basecalled or not already split per sample, so they see far less use
   than the rest of the pipeline.
-  - **Basecalling** follows what Dorado's own documentation shows:
-    `dorado basecaller <model> <reads>` writing BAM to stdout, converted to
-    fastq with `samtools fastq`. `--device` is passed only if
-    `--dorado_device` is set, since Dorado already defaults to `cuda:all`.
-  - **Read trimming is not controlled explicitly**, and this matters on the
-    basecalling path: Dorado can trim adapters and primers itself, and its
-    documentation warns that trimming primers breaks later demultiplexing.
-    Basecalling here is always followed by `dorado demux`, so if your Dorado
-    version trims by default, check whether barcodes still classify — and if
-    not, add its no-trim flag to `modules/local/dorado_basecall.nf`.
+  - **Basecalling** runs `dorado basecaller <model> <reads> --no-trim
+    --emit-fastq`. `--device` is passed only if `--dorado_device` is set, since
+    Dorado already defaults to `cuda:all`.
+  - **`--no-trim` is required, not a preference.** Dorado trims barcodes,
+    adapters *and* primers by default — "If option is not chosen, trimming of
+    all three is enabled". Since basecalling here is always followed by
+    `dorado demux`, trimmed barcodes leave demux nothing to classify and no
+    per-barcode file is written. Keeping the primers matters too: cutadapt
+    needs them to orient reads under ligation prep. Adapters come off later in
+    `porechop_abi`, and demux trims the barcodes itself.
   - **Demux** extracts the `barcodeNN` id from Dorado's output filenames by
     regex, which handles its usual `<kit>_barcodeNN.fastq` naming; check it
     against a real run the first time.
