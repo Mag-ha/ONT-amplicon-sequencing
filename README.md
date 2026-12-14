@@ -481,7 +481,10 @@ You need it when:
 | `--downsample_reads_rapid` | `2000` | — | **rapid only.** Replaces `--downsample_reads`. Assembling fragments needs more depth than a POA of full-length reads: every position has to be covered by enough overlapping pieces. |
 | `--miniasm_min_span` | `null` *(derived)* | — | miniasm `-s`. Unset, it is half of `--amplicon_min`, or half of `--rapid_min_length` under rapid prep. Raise it when an assembly comes back empty despite plenty of overlaps — see [When assembly yields nothing](#when-assembly-yields-nothing). |
 | `--miniasm_min_coverage` | `2` | — | miniasm `-c`. Low because an amplicon pileup is shallow next to a genome assembly. |
-| `--rapid_fallback` | `longest-read` | — | **rapid only.** What to do when assembly yields no contig: `longest-read` uses the sample's longest read as a draft, `none` drops the sample. |
+| `--rapid_fallback` | `longest-read` | — | **rapid only.** What to do when assembly yields no contig: `longest-read` uses a single read as the draft (chosen from reads inside the amplicon window — see [When assembly yields nothing](#when-assembly-yields-nothing)), `none` drops the sample. |
+| `--qc_min_pct_mapped` | `70` | — | Below this, the consensus is flagged in `consensus_qc_flagged.txt`. |
+| `--qc_min_pct_covered` | `90` | — | Percent of consensus bases needing read support before it is flagged. |
+| `--qc_min_depth` | `10` | — | Mean depth below which the consensus is flagged. |
 | `--consensus_primer_min_overlap` | `3` | — | **rapid only.** Minimum primer overlap when trimming the finished consensus rather than the reads — much lower than `--primer_min_overlap`, because an assembly often stops partway into the primer. |
 | **ITSx** | | | |
 | `--itsx_taxon` | `fungi` | — | ITSx `-t` profile. Only relevant when `--region_type` is `ITS`. |
@@ -687,12 +690,13 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `05_primer_trim/` *(per sample)* | **ligation only.** `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. Absent under rapid prep, which does not trim the reads. |
 | `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig, and `<sample>.miniasm.log`, which is miniasm's own per-filter report plus the parameters used, the overlap count from minimap2 and the number of unitigs. **Empty fasta is normal**: under ligation that sample fell back to spoa, under rapid to its longest read. The log says why. |
 | `06b_spoa/` *(per sample)* | **ligation only.** `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
-| `06c_longest_read/` *(per sample)* | **rapid only.** `<sample>.backbone.fasta` and `<sample>.backbone.txt` — the draft used when assembly produced nothing, and a report of its length against the expected amplicon. Read that report: the consensus cannot be longer than this. |
+| `06c_longest_read/` *(per sample)* | **rapid only.** `<sample>.backbone.fasta` and `<sample>.backbone.txt` — the single read used as a draft when assembly produced nothing, plus which pool it was chosen from, how many reads were eligible, and its length against the expected amplicon. Read that report: the consensus can be neither longer than this backbone nor structurally different from it. |
 | `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the polished consensus, header `><sample>_<run name>`. Under **ligation** prep this is the finished sequence (already primer-free and oriented, both done at the read level in stage 05), and the final output whenever `--region_type` is not `ITS`. Under **rapid** prep it still carries its primers — `07b_primer_trim/` holds the finished sequence. |
 | `07b_primer_trim/` *(per sample)* | **rapid only.** `<sample>.trimmed.fasta` — the consensus with primers removed and orientation settled, plus the cutadapt log. This is the finished sequence under rapid prep. |
 | `08_itsx/` *(per sample)* | ITSx results, see below. Only when `--region_type` is `ITS`. |
 | `09_mapping/` *(per sample)* | All trimmed reads mapped back onto that sample's finished consensus — see below. |
-| `09_mapping/consensus_read_support.tsv` | One row per sample: read support, coverage and mapping quality for the whole run in one table. |
+| `09_mapping/consensus_read_support.tsv` | One row per sample: read support, coverage, mapping quality and a `verdict` column for the whole run in one table. |
+| `09_mapping/consensus_qc_flagged.txt` | The samples whose own reads do not support their consensus, with the reason. **Check this before using any sequence.** |
 | `multiqc/` | `<run name>_multiqc_report.html` — NanoPlot, cutadapt and samtools stats for all samples side by side. |
 | `pipeline_info/` | What produced this result: the run manifest, effective parameters, a copy of the `.toml` used, and Nextflow's execution report, timeline, trace and DAG — see [Versions and reproducing a run](#versions-and-reproducing-a-run). |
 
@@ -769,6 +773,7 @@ removed, so it is shorter at the ends by the primer lengths; the headers match.
 | `pct_covered` | Percent of consensus bases with at least one read over them |
 | `mean_depth` | Mean read depth across the consensus |
 | `mean_mapq` | Mean mapping quality |
+| `verdict` | `ok`, or why it was flagged: `low_pct_mapped`, `incomplete_coverage`, `low_depth` |
 
 Read counts come from flag-filtered record counts
 (`samtools view -c -F 0x900` and `-F 0x904`), not from `flagstat`'s "in total"
@@ -847,9 +852,22 @@ by base from the full read set. Transposase cutting is random, so the tail of
 the length distribution usually holds reads that escaped it and span most of
 the amplicon.
 
-The limitation is real and reported rather than hidden: **racon and medaka
-correct a draft, they never extend it**, so the consensus can be no longer than
-that one read. `06c_longest_read/<sample>/<sample>.backbone.txt` states the
+**Which read is used matters more than it looks.** Taking the plain longest
+read selects exactly the wrong thing: in a transposase library the longest
+molecules are disproportionately chimeras and concatemers — two fragments
+joined — and those sort straight to the top of a length sort. A chimeric
+backbone produces a *mosaic* consensus which still contains real sequence in
+places, so it looks clean, ITSx finds some regions and not others, and the
+sequence matches nothing in a database. The draft is therefore chosen from
+reads **inside the expected amplicon window** (`--amplicon_min` to
+`--amplicon_max`), falling back to the longest read at or below
+`--amplicon_max` only when nothing reaches `--amplicon_min`.
+`<sample>.backbone.txt` records which pool was used and how many reads were
+eligible.
+
+The other limitation is real and reported rather than hidden: **racon and
+medaka correct a draft, they never extend it**, so the consensus can be no
+longer than that one read. `06c_longest_read/<sample>/<sample>.backbone.txt` states the
 backbone length against the expected amplicon size. If it is well short, the
 sequence is a fragment of the target, not the whole product — check it before
 using it. `--rapid_fallback none` restores the old behaviour of dropping the
@@ -1029,6 +1047,37 @@ A big drop at `04_length_filter` is fragmentation; a near-100% "discarded as
 untrimmed" with reads surviving `04` points at primer sequences that do not
 match what was amplified — check that `--sample_config` is actually being
 passed and holds the right primers.
+
+### ITSx finds only some regions, and the sequence matches nothing in a database
+
+That combination is the signature of a **mosaic consensus**: real sequence in
+places, assembled in an order that does not exist. ITSx locates the fragments
+that genuinely resemble rRNA and not the rest, and BLAST finds nothing because
+the sequence as a whole is not a real molecule.
+
+Start here:
+
+```bash
+cat "$RES"/09_mapping/consensus_qc_flagged.txt
+```
+
+A sample listed with `low_pct_mapped` is the confirmation: its own reads do not
+fit the sequence that was built from them.
+
+Then, under rapid prep, check where its draft came from:
+
+```bash
+cat "$RES"/06c_longest_read/<sample>/<sample>.backbone.txt
+```
+
+If `backbone length` exceeds `--amplicon_max`, or the report says the pool was
+`UNFILTERED`, the draft was most likely a chimera and the consensus inherited
+its structure. A sample whose draft came from `06a_miniasm/` instead, yet still
+flags `low_pct_mapped`, points to a genuinely mixed sample — more than one
+organism behind one barcode — rather than an assembly artefact.
+
+Either way, treat a flagged sequence as unusable rather than as a poor-quality
+result. These are not "ITS sequences with errors"; they are not ITS sequences.
 
 ### A sample has no output at all
 
