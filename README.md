@@ -1175,6 +1175,45 @@ organism behind one barcode — rather than an assembly artefact.
 Either way, treat a flagged sequence as unusable rather than as a poor-quality
 result. These are not "ITS sequences with errors"; they are not ITS sequences.
 
+### `DORADO_BASECALL terminated with an error exit status`
+
+First read the task's own error. Nextflow prints the work directory in the
+error block:
+
+```bash
+cat <work-dir>/.command.err      # dorado's message
+cat <work-dir>/.command.sh       # the exact command that ran
+```
+
+The usual causes, in order:
+
+- **dorado is not on the task's PATH.** A Nextflow task runs in a
+  *non-interactive* shell, which does **not** read `~/.bashrc` — so a dorado
+  added to PATH there works in your terminal and is invisible to the task. The
+  process checks for this and says so explicitly. Fix it by passing the binary
+  itself:
+  ```bash
+  --dorado_path /full/path/to/dorado-<version>-linux-x64/bin/dorado
+  ```
+- **No usable GPU.** Under WSL2 this needs working CUDA passthrough. Confirm
+  dorado sees a device outside the pipeline first:
+  ```bash
+  /full/path/to/dorado basecaller --help
+  ```
+  `--dorado_device cpu` will run without a GPU, but a full run that way takes
+  days rather than hours.
+- **The model cannot be fetched.** `--dorado_model` names a model dorado
+  downloads on first use, which needs network access and a writable model
+  directory. Pre-fetch it to separate that from everything else:
+  ```bash
+  /full/path/to/dorado download --model dna_r10.4.1_e8.2_400bps_hac@v5.2.0
+  ```
+
+On a **successful** run, `00_basecall/dorado.log` records dorado's version and
+its progress output. Nextflow publishes nothing from a failed task, so when
+the process fails that log stays in the work directory — `.command.err` is
+what to read.
+
 ### A sample has no output at all
 
 Under **ligation** prep it most likely lost every read at primer trimming,
