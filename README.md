@@ -636,6 +636,11 @@ nextflow run main.nf \
 a failure or a parameter tweak cheap. It is matched on the work directory, so
 keep `-work-dir` consistent between attempts at the same run.
 
+Each run records its own pipeline version and git commit into
+`<outdir>/pipeline_info/` — see
+[Versions and reproducing a run](#versions-and-reproducing-a-run) for reading
+that back, and for re-running an older release.
+
 ### A rapid-prep run
 
 Same thing with the library prep switched. Put `prep = "rapid"` in the run's
@@ -883,8 +888,14 @@ sample.
 
 ## Versions and reproducing a run
 
+Current release: **v1.1.0**. Releases are git tags, and the version in
+`nextflow.config`'s `manifest.version` is kept on the same commit as its tag.
+
+This section answers two questions: *which version produced this result*, and
+*how do I run that version again*.
+
 Every run writes a `pipeline_info/` folder into its `--outdir`, so a result
-folder on its own says what produced it:
+folder on its own answers the first:
 
 | File | Contents |
 |---|---|
@@ -925,6 +936,36 @@ quieter note instead, saying it is traceable by commit rather than by version
 number. Nothing is blocked either way; both are just there so a run cannot
 quietly become unreproducible.
 
+### Which version produced a result
+
+```bash
+grep -E "^pipeline|^git|^working tree" <outdir>/pipeline_info/run_manifest.txt
+```
+
+```
+pipeline           : ONT-ITS-amplicon-sequencing 1.1.0
+git commit         : cf34ae4
+git describe       : v1.1.0
+working tree       : clean
+```
+
+`git describe` is the one to read. `v1.1.0` means the code was exactly that
+release. `v1.1.0-3-gabc1234` means three commits past it, and `-dirty` on the
+end means uncommitted changes — in which case the commit does not capture what
+ran.
+
+### Which versions exist
+
+```bash
+git tag -l                          # tags in your local checkout
+git ls-remote --tags origin         # tags on GitHub (the authoritative list)
+git log --oneline -1 v1.1.0         # which commit a tag points at
+git tag -l -n9                      # tags with their release notes
+```
+
+`git ls-remote` is the one that matters after pushing a tag: it reads the
+remote, so a tag only appears there if the push actually succeeded.
+
 ### Tagging a release
 
 The pipeline version in `run_manifest.txt` comes from `manifest.version` in
@@ -941,9 +982,26 @@ git push origin claude/nanopore-amplicon-pipeline-exeple
 git push origin v1.2.0
 ```
 
+Then check it landed — pushing a tag is a separate push from the branch, and
+a failure here is easy to miss:
+
+```bash
+git ls-remote --tags origin | grep v1.2.0
+```
+
 Keeping `manifest.version` and the tag in step is what makes the version
 number in a result folder mean something. If they drift, the run says so (see
 above) and the commit remains authoritative.
+
+**Pushing needs write access set up**, which pulling does not: GitHub removed
+password authentication, so an HTTPS remote prompts for a username and a
+*personal access token* (Settings → Developer settings → Personal access
+tokens, with the `repo` scope). An SSH remote avoids tokens entirely:
+
+```bash
+git remote set-url origin git@github.com:<owner>/<repo>.git
+ssh -T git@github.com      # expect: "Hi <user>! You've successfully authenticated"
+```
 
 Tags are visible on GitHub under **Releases → Tags**, and you can promote any
 tag to a full Release there (title + notes) if you want one.
@@ -968,12 +1026,12 @@ A commit works in place of a tag, which is what the last line of every run
 manifest gives you:
 
 ```bash
-git worktree add ../pipeline-1a28dae 1a28dae
+git worktree add ../pipeline-cf34ae4 cf34ae4
 ```
 
 Two things that do **not** make a run reproducible on their own:
 
-- **`git checkout v1.0.0`** works but moves your main checkout to a detached
+- **`git checkout v1.1.0`** works but moves your main checkout to a detached
   HEAD, which is easy to forget you are in. The worktree avoids that.
 - **Conda environments are not pinned.** `.conda-envs/` is built from
   unversioned specs like `bioconda::medaka`, so rebuilding it later can give
