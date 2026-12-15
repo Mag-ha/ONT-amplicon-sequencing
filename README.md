@@ -718,9 +718,18 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `<sample>.ITSx.fullITS.fasta` | ITS1 – 5.8S – ITS2 combined (ITSx's own "full" region) |
 | `<sample>.ITSx.SSU-LSU.fasta` | the complete amplicon, SSU through LSU — the whole medaka consensus |
 | `<sample>.ITSx.positions.txt` | ITSx's region coordinates, with the lengths of `fullITS` and `SSU-LSU` appended as `<name>\t<N> bp.` lines |
+| `<run name>_multiqc_report.html` | A copy of the run's MultiQC report, so this folder can be handed on by itself |
+| `run_manifest.txt` | A copy of the run manifest — pipeline version, git commit and effective parameters — for the same reason |
 
 Each FASTA holds one sequence, and its header names the region it contains
 (`>SampleA_ITS1`, `>SampleA_fullITS`, …).
+
+The MultiQC report and run manifest are **copies**; the originals stay in
+`multiqc/` and `pipeline_info/`. They are duplicated per sample so that one
+sample's folder is self-contained: sequences, QC and provenance together,
+without having to ship the whole results tree alongside it. They are added
+after MultiQC has run, which is necessarily after ITSx, so they appear at the
+very end of a run.
 
 A region file is absent when ITSx did not detect that region — ITS amplicons
 carry only partial SSU/LSU, so those two in particular may be short or missing.

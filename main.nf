@@ -24,6 +24,7 @@ include { MAP_TO_CONSENSUS } from './modules/local/map_to_consensus.nf'
 include { MAPPING_SUMMARY  } from './modules/local/mapping_summary.nf'
 include { ITSX_EXTRACT    } from './modules/local/itsx_extract.nf'
 include { MULTIQC         } from './modules/local/multiqc.nf'
+include { BUNDLE_SAMPLE_REPORTS } from './modules/local/bundle_sample_reports.nf'
 
 // MinKNOW's own output folders. These sit as siblings inside a run directory
 // and denote read CLASSES, not samples, so they must never be mistaken for
@@ -612,4 +613,17 @@ workflow {
         .mix(ch_mapping_summary.mqc)
         .collect()
     MULTIQC(ch_multiqc_files)
+
+    // ---- 11. Per-sample report bundle (ITS runs) --------------------------
+    // Copies the run's MultiQC report and run manifest into each
+    // 08_itsx/<sample>/ folder, so a single sample folder carries its own QC
+    // and provenance. Both originals stay in multiqc/ and pipeline_info/.
+    if (params.region_type.toString().toUpperCase() == 'ITS') {
+        ch_bundle = ch_final
+            .map { meta, fasta -> meta }
+            .combine(MULTIQC.out.report.first())
+            .combine(Channel.value(file("${params.outdir}/pipeline_info/run_manifest.txt")))
+            .map { meta, mqc, manifest -> tuple(meta, mqc, manifest) }
+        BUNDLE_SAMPLE_REPORTS(ch_bundle)
+    }
 }

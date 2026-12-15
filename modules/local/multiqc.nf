@@ -6,7 +6,7 @@ process MULTIQC {
     path '*'
 
     output:
-    path "${workflow.runName}_multiqc_report.html"
+    path "${workflow.runName}_multiqc_report.html", emit: report
 
     script:
     """
