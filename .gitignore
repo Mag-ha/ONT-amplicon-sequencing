@@ -1,0 +1,14 @@
+work/
+results/
+out/
+pipeline_info/
+.nextflow/
+.nextflow.log*
+.conda-envs/
+*.pid
+
+# Per-run .toml configs. Deliberately untracked: edit COPIES of
+# assets/sample_config.example.toml, never the example itself -- that one is
+# tracked, so editing it in place makes every later `git pull` refuse to merge.
+configs/
+*.local.toml
