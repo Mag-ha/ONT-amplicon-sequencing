@@ -87,7 +87,7 @@ itself. See [How the medaka model is chosen](#how-the-medaka-model-is-chosen).
   |   |    < min_reads_for_assembly ...... dropped, with a warning
   |   |    >= min_reads_for_assembly ..... [06a] downsample -> miniasm
   |   |                                      |-- >=1 contig -> use it
-  |   |                                      `--  0 contigs -> [06c] longest
+  |   |                                      `--  0 contigs -> [06c] backbone
   |   |                                           read as draft (no spoa)
   v
   one draft consensus per sample
@@ -139,8 +139,9 @@ Primers come off the finished consensus at stage 07b instead. See
 direct `spoa` partial-order alignment — so `06a_miniasm/` being empty for a
 sample is normal, and its draft is in `06b_spoa/`. With rapid prep spoa is never used,
 because a POA of random fragments is meaningless rather than merely worse. Its
-fallback is different: the sample's longest read becomes the draft and racon
-and medaka rebuild it from the full read set — every read is from the same
+fallback is different: one of the sample's own reads becomes the draft -- the
+longest one its reads cover end to end -- and racon and medaka rebuild it from
+the full read set — every read is from the same
 locus, so an assembly is not strictly necessary. See
 [When assembly yields nothing](#when-assembly-yields-nothing).
 
@@ -225,7 +226,7 @@ built, because the two preparations produce different kinds of reads.
 | Length filter | `amplicon_min - length_pad` to `amplicon_max + length_pad` | `rapid_min_length` to `amplicon_max + length_pad` |
 | Primer trimming | On the **reads**, before consensus building | On the finished **consensus** (`07b_primer_trim/`) |
 | Read orientation | From the primers, via `cutadapt --revcomp` | Not needed — overlap assembly handles both strands itself |
-| Consensus | miniasm, falling back to spoa | miniasm, falling back to the longest read as a draft (`--rapid_fallback`); never spoa |
+| Consensus | miniasm, falling back to spoa | miniasm, falling back to the best-supported read as a draft (`--rapid_fallback`); never spoa |
 | Reads per sample into consensus | `downsample_reads` (300) | `downsample_reads_rapid` (2000) |
 
 ### Why rapid needs its own route
@@ -482,7 +483,9 @@ You need it when:
 | `--downsample_reads_rapid` | `2000` | — | **rapid only.** Replaces `--downsample_reads`. Assembling fragments needs more depth than a POA of full-length reads: every position has to be covered by enough overlapping pieces. |
 | `--miniasm_min_span` | `null` *(derived)* | — | miniasm `-s`. Unset, it is half of `--amplicon_min`, or half of `--rapid_min_length` under rapid prep. Raise it when an assembly comes back empty despite plenty of overlaps — see [When assembly yields nothing](#when-assembly-yields-nothing). |
 | `--miniasm_min_coverage` | `2` | — | miniasm `-c`. Low because an amplicon pileup is shallow next to a genome assembly. |
-| `--rapid_fallback` | `longest-read` | — | **rapid only.** What to do when assembly yields no contig: `longest-read` uses a single read as the draft (chosen from reads inside the amplicon window — see [When assembly yields nothing](#when-assembly-yields-nothing)), `none` drops the sample. |
+| `--rapid_fallback` | `support-backbone` | — | **rapid only.** What to do when assembly yields no contig: `support-backbone` uses a single read as the draft — the longest read the sample's own reads cover end to end (see [When assembly yields nothing](#when-assembly-yields-nothing)) — and `none` drops the sample. `longest-read` is accepted as a deprecated alias for `support-backbone`. |
+| `--backbone_max_candidates` | `50` | reads | **rapid only.** How many of the pool's longest reads are scored as possible backbones. Scoring them is one short minimap2 pass, so raising this is cheap. |
+| `--backbone_min_covered` | `95` | % | **rapid only.** How much of a candidate's own length the sample's reads must cover for it to be eligible. A chimera fails this, because its reads cover only the part that came from the real amplicon. |
 | `--qc_min_pct_mapped` | `70` | — | Below this, the consensus is flagged in `consensus_qc_flagged.txt`. |
 | `--qc_min_pct_covered` | `90` | — | Percent of consensus bases needing read support before it is flagged. |
 | `--qc_min_depth` | `10` | — | Mean depth below which the consensus is flagged. |
@@ -694,9 +697,9 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `03_trim_adapters/` *(per sample)* | `<sample>.porechop.fastq.gz` — sequencing adapters/barcodes removed. |
 | `04_length_filter/` *(per sample)* | `<sample>.filtered.fastq.gz` — inside the padded length window and above the quality floor. |
 | `05_primer_trim/` *(per sample)* | **ligation only.** `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. Absent under rapid prep, which does not trim the reads. |
-| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig, and `<sample>.miniasm.log`, which is miniasm's own per-filter report plus the parameters used, the overlap count from minimap2 and the number of unitigs. **Empty fasta is normal**: under ligation that sample fell back to spoa, under rapid to its longest read. The log says why. |
+| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig, and `<sample>.miniasm.log`, which is miniasm's own per-filter report plus the parameters used, the overlap count from minimap2 and the number of unitigs. **Empty fasta is normal**: under ligation that sample fell back to spoa, under rapid to a single backbone read. The log says why. |
 | `06b_spoa/` *(per sample)* | **ligation only.** `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
-| `06c_longest_read/` *(per sample)* | **rapid only.** `<sample>.backbone.fasta` and `<sample>.backbone.txt` — the single read used as a draft when assembly produced nothing, plus which pool it was chosen from, how many reads were eligible, and its length against the expected amplicon. Read that report: the consensus can be neither longer than this backbone nor structurally different from it. |
+| `06c_backbone/` *(per sample)* | **rapid only.** `<sample>.backbone.fasta`, `<sample>.backbone.txt` and `<sample>.candidate_support.tsv` — the single read used as a draft when assembly produced nothing, how much of it the sample's own reads cover, the pool it was chosen from, the sample's read-length distribution, and the full ranking of the candidates considered. Read that report: the consensus can be neither longer than this backbone nor structurally different from it. |
 | `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the polished consensus, header `><sample>_<run name>`. Under **ligation** prep this is the finished sequence (already primer-free and oriented, both done at the read level in stage 05), and the final output whenever `--region_type` is not `ITS`. Under **rapid** prep it still carries its primers — `07b_primer_trim/` holds the finished sequence. |
 | `07b_primer_trim/` *(per sample)* | **rapid only.** `<sample>.trimmed.fasta` — the consensus with primers removed and orientation settled, plus the cutadapt log. This is the finished sequence under rapid prep. |
 | `08_itsx/` *(per sample)* | ITSx results, see below. Only when `--region_type` is `ITS`. |
@@ -866,33 +869,71 @@ through Nextflow work directories.
 
 ### The fallback
 
-Under rapid prep a failed assembly no longer drops the sample. Because every
-read comes from the same locus, an assembly is not strictly required: the
-longest read is used as a draft, and racon (twice) and medaka rebuild it base
-by base from the full read set. Transposase cutting is random, so the tail of
-the length distribution usually holds reads that escaped it and span most of
-the amplicon.
+Under rapid prep a failed assembly does not drop the sample. Because every read
+comes from the same locus, an assembly is not strictly required: a single read
+is used as a draft, and racon (twice) and medaka rebuild it base by base from
+the full read set. Transposase cutting is random, so the tail of the length
+distribution usually holds reads that escaped it and span most of the amplicon.
 
-**Which read is used matters more than it looks.** Taking the plain longest
-read selects exactly the wrong thing: in a transposase library the longest
-molecules are disproportionately chimeras and concatemers — two fragments
-joined — and those sort straight to the top of a length sort. A chimeric
-backbone produces a *mosaic* consensus which still contains real sequence in
-places, so it looks clean, ITSx finds some regions and not others, and the
-sequence matches nothing in a database. The draft is therefore chosen from
-reads **inside the expected amplicon window** (`--amplicon_min` to
-`--amplicon_max`), falling back to the longest read at or below
-`--amplicon_max` only when nothing reaches `--amplicon_min`.
-`<sample>.backbone.txt` records which pool was used and how many reads were
-eligible.
+**Which read is used decides everything that follows**, because neither
+polisher ever extends or restructures a draft — it only corrects the bases it
+is handed. Up to v1.3.2 the pipeline took the longest read inside the amplicon
+window, and that was the wrong rule. In a transposase library the long tail is
+enriched for chimeras, concatemers and off-target products, so a length sort
+puts the least representative molecules on top. A chimeric backbone produces a
+*mosaic* consensus which still contains real sequence in places, so it looks
+clean, ITSx finds some regions and not others, and the sequence matches nothing
+in a database.
+
+Since v1.4.0 candidates are **ranked by whether the sample's own reads support
+them**. The longest `--backbone_max_candidates` reads of the pool are scored by
+mapping every read of the sample onto all of them at once, and the winner is
+the longest candidate whose own length the reads cover to at least
+`--backbone_min_covered` percent. A chimera fails that test by construction:
+its reads cover only the portion that came from the real amplicon, so it scores
+roughly the fraction of itself that is genuine. It is the same criterion stage
+9 applies to the finished consensus, moved to the point where it can still
+change the outcome. Length still decides which candidates get *scored* — a
+backbone has to span the amplicon, and cannot be lengthened later — but no
+longer which one wins.
+
+Two files in `06c_backbone/<sample>/` record it:
+
+- `<sample>.candidate_support.tsv` — every candidate with its length, the
+  number of reads supporting it, the percentage of it they cover, and whether
+  it passed. The candidate the old rule would have taken is the longest one, so
+  a glance shows whether the ranking changed anything.
+- `<sample>.backbone.txt` — the chosen backbone with its support and coverage,
+  the pool it came from, and the sample's read-length distribution.
 
 The other limitation is real and reported rather than hidden: **racon and
 medaka correct a draft, they never extend it**, so the consensus can be no
-longer than that one read. `06c_longest_read/<sample>/<sample>.backbone.txt` states the
-backbone length against the expected amplicon size. If it is well short, the
-sequence is a fragment of the target, not the whole product — check it before
-using it. `--rapid_fallback none` restores the old behaviour of dropping the
-sample.
+longer than that one read. `06c_backbone/<sample>/<sample>.backbone.txt` states
+the backbone length against the expected amplicon size. If it is well short,
+the sequence is a fragment of the target, not the whole product — check it
+before using it. `--rapid_fallback none` drops such samples instead of building
+a consensus for them.
+
+### When no candidate is supported
+
+A `NO CANDIDATE PASSED` verdict in `<sample>.backbone.txt` means no long read in
+the sample is representative of the reads around it. That is a different problem
+from a chimera, and no choice of backbone fixes it — the assembly is what needs
+attention. Read the last three lines of
+`06a_miniasm/<sample>/<sample>.miniasm.log`:
+
+- **A high overlap count with zero unitigs** — hundreds of thousands of
+  overlaps, no contig — means the reads overlap each other abundantly and the
+  graph was too *dense* to resolve, not too sparse. The default minimum overlap
+  span is derived from `--rapid_min_length`, which on a deep sample admits
+  nearly every pairwise overlap and leaves a graph that graph cleaning
+  dissolves entirely. Raise `--miniasm_min_span` — start near half the median
+  read length from `02_qc/<sample>/<sample>_NanoStats.txt` and step up — and
+  the sample will usually assemble properly, which makes the fallback moot.
+- **A low overlap count** means the reads genuinely do not share a molecule.
+  The barcode holds background DNA, demultiplexing crosstalk or a heterogeneous
+  off-target population, and no parameter will produce a real consensus from
+  it.
 
 ---
 
@@ -1128,8 +1169,11 @@ typically one newer than that medaka release. Either update medaka or pass
 
 ### A sample's `06a_miniasm/<sample>.miniasm.fasta` is empty
 
-Expected. That sample took the spoa route; its draft is in
-`06b_spoa/<sample>.spoa.fasta` and it continues through polishing normally.
+Expected under ligation prep: that sample took the spoa route, its draft is in
+`06b_spoa/<sample>.spoa.fasta`, and it continues through polishing normally.
+Under rapid prep there is no spoa route, so its draft is a single read from
+`06c_backbone/<sample>/` — check `<sample>.backbone.txt` before trusting the
+consensus.
 
 ### cutadapt discards almost every read
 
@@ -1173,12 +1217,13 @@ fit the sequence that was built from them.
 Then, under rapid prep, check where its draft came from:
 
 ```bash
-cat "$RES"/06c_longest_read/<sample>/<sample>.backbone.txt
+cat "$RES"/06c_backbone/<sample>/<sample>.backbone.txt
 ```
 
-If `backbone length` exceeds `--amplicon_max`, or the report says the pool was
-`UNFILTERED`, the draft was most likely a chimera and the consensus inherited
-its structure. A sample whose draft came from `06a_miniasm/` instead, yet still
+The `verdict` line answers it directly. `NO CANDIDATE PASSED` means no long read
+in the sample is representative of the reads around it; a low `backbone covered`
+percentage on an accepted backbone means the draft was partly chimeric and the
+consensus inherited its structure. A sample whose draft came from `06a_miniasm/` instead, yet still
 flags `low_pct_mapped`, points to a genuinely mixed sample — more than one
 organism behind one barcode — rather than an assembly artefact.
 

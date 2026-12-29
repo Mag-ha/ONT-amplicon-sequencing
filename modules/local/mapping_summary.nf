@@ -46,7 +46,7 @@ process MAPPING_SUMMARY {
         echo "# built on a chimeric draft -- which typically shows up as ITSx finding only"
         echo "# some regions, and the sequence matching nothing in a database."
         echo "#"
-        echo "# Under rapid prep, check 06c_longest_read/<sample>/<sample>.backbone.txt"
+        echo "# Under rapid prep, check 06c_backbone/<sample>/<sample>.backbone.txt"
         echo "# for any sample listed: it records which read the draft came from."
         echo ""
         awk -F'\\t' 'NR > 1 && \$10 != "ok" { printf "%-20s %s\\n", \$1, \$10 }' consensus_read_support.tsv

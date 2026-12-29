@@ -14,7 +14,7 @@ include { SEQKIT_SAMPLE as SEQKIT_SAMPLE_MINIASM } from './modules/local/seqkit_
 include { SEQKIT_SAMPLE as SEQKIT_SAMPLE_SPOA    } from './modules/local/seqkit_sample.nf'
 include { MINIASM_ASSEMBLE } from './modules/local/miniasm_assemble.nf'
 include { SPOA_CONSENSUS  } from './modules/local/spoa_consensus.nf'
-include { LONGEST_READ_DRAFT } from './modules/local/longest_read_draft.nf'
+include { SUPPORT_BACKBONE } from './modules/local/support_backbone.nf'
 include { RACON_POLISH as RACON_POLISH_1 } from './modules/local/racon_polish.nf'
 include { RACON_POLISH as RACON_POLISH_2 } from './modules/local/racon_polish.nf'
 include { MEDAKA_POLISH   } from './modules/local/medaka_polish.nf'
@@ -342,6 +342,18 @@ workflow {
         ? "library prep: rapid -- reads kept untrimmed, consensus by overlap assembly only, primers trimmed off the consensus"
         : "library prep: ligation -- primers trimmed off the reads (which also orients them), spoa fallback available"
 
+    // ---- Rapid fallback: what happens to a sample that will not assemble ---
+    rapidFallback = params.rapid_fallback.toString().toLowerCase()
+    if (rapidFallback == 'longest-read') {
+        rapidFallback = 'support-backbone'
+        if (isRapid) {
+            log.warn "--rapid_fallback 'longest-read' is deprecated: since 1.4.0 the backbone is chosen by read support rather than by length. Treating it as 'support-backbone'."
+        }
+    }
+    if (isRapid && rapidFallback != 'support-backbone' && rapidFallback != 'none') {
+        error "--rapid_fallback must be 'support-backbone' or 'none', not '${params.rapid_fallback}'."
+    }
+
     // ---- 1. Basecall (if needed) + gather + demultiplex -------------------
     // An existing basecall always wins: raw signal is only looked for when
     // --input_dir holds no fastq at all, so a MinKNOW run that wrote both
@@ -530,15 +542,17 @@ workflow {
             .join(ch_miniasm_split.failed.map { meta, fasta, n -> tuple(meta, true) })
             .map { meta, fastq, flag -> tuple(meta, fastq) }
 
-        if (params.rapid_fallback.toString().toLowerCase() == 'longest-read') {
-            // No assembly needed in principle: all reads are from one locus,
-            // so the longest read is a serviceable draft and racon/medaka
-            // rebuild it from the full read set. Capped at that read's length,
-            // which the published report states.
+        if (rapidFallback == 'support-backbone') {
+            // No assembly needed in principle: all reads come from one locus,
+            // so a single read is a serviceable draft and racon/medaka rebuild
+            // it from the full read set. The draft is the longest read the
+            // sample's own reads cover end to end -- not simply the longest
+            // read, which in a transposase library is most often a chimera.
+            // Capped at that read's length, which the published report states.
             ch_rapid_failed.view { meta, fastq ->
-                "NOTE: ${meta.id} produced no contig from overlap assembly -- falling back to its longest read as a draft (see 06c_longest_read/${meta.id}/). The consensus cannot exceed that read's length."
+                "NOTE: ${meta.id} produced no contig from overlap assembly -- falling back to its best-supported read as a draft (see 06c_backbone/${meta.id}/). The consensus cannot exceed that read's length."
             }
-            ch_backbone = LONGEST_READ_DRAFT(ch_rapid_failed).fasta
+            ch_backbone = SUPPORT_BACKBONE(ch_rapid_failed).fasta
         }
         else {
             ch_rapid_failed.view { meta, fastq ->
@@ -547,7 +561,7 @@ workflow {
             ch_backbone = Channel.empty()
         }
 
-        // ---- 7. Draft consensus: assembly, else longest-read backbone -----
+        // ---- 7. Draft consensus: assembly, else supported backbone -------
         ch_draft = ch_miniasm_ok.mix(ch_backbone)
     }
     else {
