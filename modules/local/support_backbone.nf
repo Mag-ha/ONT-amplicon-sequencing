@@ -59,8 +59,13 @@ process SUPPORT_BACKBONE {
     # ---- 2. The longest candidates, IDs only -------------------------------
     # Length still decides who gets SCORED -- a backbone has to span the
     # amplicon and cannot be lengthened later -- but no longer who wins.
-    seqkit sort -l -r pool.fastq \\
-        | seqkit head -n ${max_cand} \\
+    # Sorted to a FILE first, deliberately. `seqkit sort | seqkit head` exits as
+    # soon as head has its N records, which sends SIGPIPE back to the sort still
+    # writing upstream; with pipefail set that fails the task with exit 141,
+    # and only when the pool is larger than ${max_cand} -- so a small test
+    # sample never shows it.
+    seqkit sort -l -r pool.fastq > pool.sorted.fastq
+    seqkit head -n ${max_cand} pool.sorted.fastq \\
         | seqkit fq2fa \\
         | seqkit seq -i > candidates.fasta
 
