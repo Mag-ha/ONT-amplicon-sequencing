@@ -488,7 +488,7 @@ You need it when:
 | `--backbone_min_covered` | `95` | % | **rapid only.** How much of a candidate's own length the sample's reads must cover for it to be eligible. A chimera fails this, because its reads cover only the part that came from the real amplicon. |
 | `--qc_min_pct_mapped` | `70` | — | Below this, the consensus is flagged in `consensus_qc_flagged.txt`. |
 | `--qc_min_pct_covered` | `90` | — | Percent of consensus bases needing read support before it is flagged. |
-| `--qc_min_depth` | `10` | — | Mean depth below which the consensus is flagged. |
+| `--qc_min_depth` | `100` | — | Mean depth below which the consensus is flagged. |
 | `--consensus_primer_min_overlap` | `3` | — | **rapid only.** Minimum primer overlap when trimming the finished consensus rather than the reads — much lower than `--primer_min_overlap`, because an assembly often stops partway into the primer. |
 | **ITSx** | | | |
 | `--itsx_taxon` | `fungi` | — | ITSx `-t` profile. Only relevant when `--region_type` is `ITS`. |
@@ -795,6 +795,15 @@ removed, so it is shorter at the ends by the primer lengths; the headers match.
 | `mean_depth` | Mean read depth across the consensus |
 | `mean_mapq` | Mean mapping quality |
 | `verdict` | `ok`, or why it was flagged: `low_pct_mapped`, `incomplete_coverage`, `low_depth` |
+
+The same table appears in the MultiQC report under **Consensus read support**.
+There, hovering a column heading shows how that number is calculated and how to
+read it, including the exact `samtools` invocation behind it — worth doing once
+before interpreting a flagged sample. Note that `mean_mapq` is reported but
+never gated: because the reference is a single sequence, a read can only be
+placed ambiguously if the consensus contains that sequence twice, so a value
+near 0 points to a concatemer even on a row whose verdict is `ok`. Check it
+against `length_bp`.
 
 Read counts come from flag-filtered record counts
 (`samtools view -c -F 0x900` and `-F 0x904`), not from `flagstat`'s "in total"

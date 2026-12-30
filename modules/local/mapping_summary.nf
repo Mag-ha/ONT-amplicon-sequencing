@@ -60,18 +60,53 @@ process MAPPING_SUMMARY {
     # makes it pick the file up. This puts consensus length, read support,
     # coverage and the QC verdict in the report next to the read QC, rather than
     # only in a TSV nobody opens.
-    {
-        echo "# id: 'consensus_support'"
-        echo "# section_name: 'Consensus read support'"
-        # No apostrophe in the description: MultiQC parses this block as YAML,
-        # and an escaped quote inside a single-quoted scalar ends the string
-        # early, which makes it reject the whole file.
-        echo "# description: 'All reads that went into consensus building, mapped back onto the polished consensus of each sample. A consensus its own reads do not support is usually a mosaic built on a chimeric draft.'"
-        echo "# plot_type: 'table'"
-        echo "# pconfig:"
-        echo "#     id: 'consensus_support_table'"
-        echo "#     namespace: 'Consensus'"
-        cut -f1,3,4,5,6,7,8,9,10 consensus_read_support.tsv
-    } > consensus_support_mqc.tsv
+    # Written as a quoted heredoc rather than a stack of echo lines: the YAML
+    # scalars below are double-quoted so they can hold apostrophes, and nesting
+    # those inside shell double quotes needed an escape on every one. The quotes
+    # stop the shell touching the body; Nextflow still interpolates \${params.*}
+    # before the script is written, so the thresholds below are real numbers.
+    #
+    # The per-column entries under `headers:` become hover tooltips on the
+    # column headings, which is where the definition of each number belongs --
+    # the report is read by people who did not write the pipeline. Only `title`
+    # and `description` are set: adding `scale`, `format` or conditional
+    # formatting here would change the colouring, and the colours are
+    # deliberately left as MultiQC chooses them.
+    cat > consensus_support_mqc.tsv <<'MQC_HEADER'
+# id: "consensus_support"
+# section_name: "Consensus read support"
+# description: "All reads that went into consensus building, mapped back onto the polished consensus of each sample. A consensus its own reads do not support is usually a mosaic built on a chimeric draft. Hover any column heading for how that number is calculated and how to read it."
+# plot_type: "table"
+# pconfig:
+#     id: "consensus_support_table"
+#     namespace: "Consensus"
+#     col1_header: "Sample"
+# headers:
+#     length_bp:
+#         title: "Length (bp)"
+#         description: "Length of the polished consensus. racon and medaka correct a draft but never extend it, so this is capped by the length of the draft. Compare it with the expected amplicon size: well short means a fragment of the target rather than the whole product, and roughly double means a concatemer."
+#     reads_total:
+#         title: "Reads"
+#         description: "Every read the sample carried into consensus building. Counted as primary, non-supplementary alignment records (samtools view -c -F 0x900), which is exactly one record per input read; the in total line of flagstat is higher because minimap2 also emits supplementary alignments."
+#     reads_mapped:
+#         title: "Mapped"
+#         description: "Of those reads, the ones that align to the consensus anywhere (samtools view -c -F 0x904, the same filter with unmapped removed as well)."
+#     pct_mapped:
+#         title: "% mapped"
+#         description: "100 x Mapped / Reads. Asks whether the reads come from this molecule at all. Near zero means the consensus is a different sequence from the reads it was built from. A middling value together with a high % covered usually means a mixed barcode or a truncated consensus rather than a wrong one: pull the unmapped reads out of the BAM with samtools fasta -f 4 and BLAST a few to tell which. Flagged below ${params.qc_min_pct_mapped}."
+#     pct_covered:
+#         title: "% covered"
+#         description: "Percentage of consensus bases with at least one read over them (the coverage column of samtools coverage). Asks whether the reads span the whole sequence. This is the column that catches a mosaic: a chimeric draft is covered only over the part of it that came from the real amplicon. Flagged below ${params.qc_min_pct_covered}."
+#     mean_depth:
+#         title: "Mean depth"
+#         description: "Mean number of reads per consensus base (the meandepth column of samtools coverage). Flagged below ${params.qc_min_depth}. Low depth on an otherwise clean row means the sequence is probably right but thinly supported."
+#     mean_mapq:
+#         title: "Mean MAPQ"
+#         description: "Mean mapping quality of the aligned reads (the meanmapq column of samtools coverage). MAPQ is the confidence of the aligner that a read is in the right PLACE, not that its bases are correct. The reference here is a single sequence, so a read can only be ambiguous if the consensus contains that sequence twice: a value near 0 points to a concatemer or an internal duplication, which the Length column confirms. Not gated, and a mean can hide a split population, so compare samtools view -c -F 0x904 against the same with -q 1."
+#     verdict:
+#         title: "Verdict"
+#         description: "ok, or which of the gated thresholds this consensus failed. Flagged sequences are still published and still went through ITSx: this is a label, not a filter."
+MQC_HEADER
+    cut -f1,3,4,5,6,7,8,9,10 consensus_read_support.tsv >> consensus_support_mqc.tsv
     """
 }
