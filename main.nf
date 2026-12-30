@@ -287,6 +287,13 @@ def writeRunManifest(medakaModel) {
     lines << ""
     lines << "nextflow version   : ${nextflow.version}"
     lines << "profile            : ${workflow.profile}"
+    lines << "config files       : ${workflow.configFiles ? workflow.configFiles.join(', ') : '(none)'}"
+    // Whether the tool versions were pinned is the one thing about an
+    // environment that a result folder cannot otherwise recover: conda
+    // resolves unpinned specs to whatever was newest when the environment was
+    // first built, which is a property of the machine and the date, not of the
+    // commit. Record it next to the version it qualifies.
+    lines << "tool versions      : ${workflow.configFiles.any { f -> f.toString().contains('tool_versions') } ? 'pinned by a tool_versions config' : 'NOT pinned -- see bin/pin_tool_versions.sh'}"
     lines << "command line       : ${workflow.commandLine}"
     lines << ""
     lines << "library prep       : ${params.library_prep}"

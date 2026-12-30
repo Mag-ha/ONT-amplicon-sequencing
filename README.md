@@ -1126,11 +1126,49 @@ Two things that do **not** make a run reproducible on their own:
 
 - **`git checkout v1.1.0`** works but moves your main checkout to a detached
   HEAD, which is easy to forget you are in. The worktree avoids that.
-- **Conda environments are not pinned.** `.conda-envs/` is built from
-  unversioned specs like `bioconda::medaka`, so rebuilding it later can give
-  newer tool versions even at the same pipeline commit. The existing cache
-  keeps old runs consistent, which is another reason not to delete it. Pinning
-  tool versions in the modules would close this gap — not done yet.
+- **Conda environments are not pinned by default.** `.conda-envs/` is built
+  from unversioned specs like `bioconda::medaka`, so rebuilding it later can
+  give newer tool versions even at the same pipeline commit. The existing cache
+  keeps old runs consistent, which is another reason not to delete it. See
+  [Pinning tool versions](#pinning-tool-versions) to close this gap.
+
+### Pinning tool versions
+
+A commit fixes the pipeline; it does not fix the tools. Two runs of the same
+commit, months apart, can use different versions of medaka or cutadapt, because
+conda resolves an unversioned spec to whatever is newest when the environment
+is first built. That is a property of the machine and the date, not of the
+code, and it is invisible in the results.
+
+Pin to the versions you already have, which are the ones that produced the
+results on disk:
+
+```bash
+cd ~/ONT-ITS-amplicon-sequencing
+bin/pin_tool_versions.sh
+```
+
+It reads `.conda-envs/*/conda-meta/` and writes `conf/tool_versions.config`,
+one `withName:` entry per process. Run the pipeline once first, so every
+environment exists — the script names any tool it could not find and leaves it
+unpinned. It also warns when a package resolved to different versions in
+different environments, since a single pin then changes one of them.
+
+Apply it by adding one flag to every run:
+
+```bash
+nextflow run . -c conf/tool_versions.config --input_dir ... --outdir ...
+```
+
+Each run's `pipeline_info/run_manifest.txt` records whether pins were in
+effect, on a `tool versions` line, so a result folder says which of the two it
+was rather than leaving you to guess.
+
+The generated file is **gitignored on purpose**. It records one machine's
+environments, and a tracked file that each checkout rewrites would make every
+later `git pull` refuse to merge — the failure described under
+[`git pull`: "Your local changes..."](#git-pull-your-local-changes-to-the-following-files-would-be-overwritten-by-merge).
+Regenerate it after deliberately upgrading a tool.
 
 ---
 

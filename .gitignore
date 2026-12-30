@@ -12,3 +12,4 @@ pipeline_info/
 # tracked, so editing it in place makes every later `git pull` refuse to merge.
 configs/
 *.local.toml
+conf/tool_versions.config
