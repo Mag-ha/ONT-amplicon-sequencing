@@ -8,7 +8,8 @@ process MINIASM_ASSEMBLE {
 
     output:
     tuple val(meta), path("${meta.id}.miniasm.fasta"), env('N_CONTIGS'), emit: result
-    path "${meta.id}.miniasm.log", emit: log
+    path "${meta.id}.miniasm.log",        emit: log
+    path "${meta.id}.contig_choice.tsv",  emit: choice
 
     script:
     // miniasm is a genome assembler and its defaults are sized for genomes:
@@ -28,6 +29,8 @@ process MINIASM_ASSEMBLE {
                           : Math.max(200, (params.amplicon_min * 0.5) as int)
     def min_span  = params.miniasm_min_span ?: auto_span
     def min_cov   = params.miniasm_min_coverage
+    def sel_cov   = params.backbone_min_covered
+    def sel_rep   = params.backbone_min_repeat_span
     """
     minimap2 -x ava-ont -t ${task.cpus} ${fastq} ${fastq} | gzip -1 > overlaps.paf.gz
 
@@ -48,13 +51,30 @@ process MINIASM_ASSEMBLE {
         touch all_contigs.fasta
     fi
 
-    # Keep only the longest contig as the draft (fragmented/chimeric assemblies
-    # are treated as a failure and handled downstream).
+    # Choose among the contigs rather than taking the longest. Length is the
+    # wrong tie-break here for the same reason it is wrong for the read
+    # backbone: an inverted repeat makes a unitig fold back on itself and a
+    # concatemer carries the amplicon twice, so BOTH artefacts come out longer
+    # than the genuine contig and win a length sort. Neither is visible to read
+    # support either -- a concatemer is covered end to end by the very reads it
+    # duplicates -- which is why select_draft.sh aligns each candidate against
+    # itself as well. See bin/select_draft.sh.
     export N_CONTIGS=\$(grep -c '^>' all_contigs.fasta || true)
     if [ "\${N_CONTIGS}" -gt 0 ]; then
-        seqkit sort -l -r all_contigs.fasta | seqkit head -n 1 > ${meta.id}.miniasm.fasta
+        select_draft.sh all_contigs.fasta ${fastq} ${sel_cov} \\
+            ${params.amplicon_min} ${params.amplicon_max} ${sel_rep} ${task.cpus}
+        seqkit grep -f winner.txt all_contigs.fasta > ${meta.id}.miniasm.fasta
+        cp candidate_metrics.tsv ${meta.id}.contig_choice.tsv
+        {
+            echo ""
+            echo "contig selection (see ${meta.id}.contig_choice.tsv):"
+            echo "  candidates: \${N_CONTIGS}"
+            echo "  chosen:     \$(cat winner.txt)"
+            echo "  rejected for an internal repeat: \$(awk -F'\\t' 'NR > 1 && \$5 != "none"' ${meta.id}.contig_choice.tsv | wc -l)"
+        } >> ${meta.id}.miniasm.log
     else
         touch ${meta.id}.miniasm.fasta
+        printf 'candidate\\tlength_bp\\treads_supporting\\tpct_covered\\trepeat\\tin_window\\teligible\\n' > ${meta.id}.contig_choice.tsv
     fi
     """
 }

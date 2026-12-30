@@ -485,7 +485,8 @@ You need it when:
 | `--miniasm_min_coverage` | `2` | — | miniasm `-c`. Low because an amplicon pileup is shallow next to a genome assembly. |
 | `--rapid_fallback` | `support-backbone` | — | **rapid only.** What to do when assembly yields no contig: `support-backbone` uses a single read as the draft — the longest read the sample's own reads cover end to end (see [When assembly yields nothing](#when-assembly-yields-nothing)) — and `none` drops the sample. `longest-read` is accepted as a deprecated alias for `support-backbone`. |
 | `--backbone_max_candidates` | `50` | reads | **rapid only.** How many of the pool's longest reads are scored as possible backbones. Scoring them is one short minimap2 pass, so raising this is cheap. |
-| `--backbone_min_covered` | `95` | % | **rapid only.** How much of a candidate's own length the sample's reads must cover for it to be eligible. A chimera fails this, because its reads cover only the part that came from the real amplicon. |
+| `--backbone_min_covered` | `95` | % | How much of a candidate's own length the sample's reads must cover for it to be eligible. A chimera fails this, because its reads cover only the part that came from the real amplicon. Applies to miniasm contigs and to backbone reads alike. |
+| `--backbone_min_repeat_span` | `150` | bp | Shortest self-alignment counted as an internal repeat. Every candidate is aligned against itself and rejected if it hits itself: a reverse-strand hit is an inverted repeat or hairpin, a forward-strand one a tandem duplication or concatemer. Lower it to catch shorter repeats, at the cost of rejecting candidates over genuine short repeats in the target. |
 | `--qc_min_pct_mapped` | `70` | — | Below this, the consensus is flagged in `consensus_qc_flagged.txt`. |
 | `--qc_min_pct_covered` | `90` | — | Percent of consensus bases needing read support before it is flagged. |
 | `--qc_min_depth` | `100` | — | Mean depth below which the consensus is flagged. |
@@ -697,7 +698,7 @@ Everything lands under `--outdir`, by pipeline stage. Stages marked
 | `03_trim_adapters/` *(per sample)* | `<sample>.porechop.fastq.gz` — sequencing adapters/barcodes removed. |
 | `04_length_filter/` *(per sample)* | `<sample>.filtered.fastq.gz` — inside the padded length window and above the quality floor. |
 | `05_primer_trim/` *(per sample)* | **ligation only.** `<sample>.primertrim.fastq.gz` (primer-free, single orientation) and `<sample>.cutadapt.log`. The log's "discarded as untrimmed" count tells you how many reads had no recognisable primer. Absent under rapid prep, which does not trim the reads. |
-| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the longest contig, and `<sample>.miniasm.log`, which is miniasm's own per-filter report plus the parameters used, the overlap count from minimap2 and the number of unitigs. **Empty fasta is normal**: under ligation that sample fell back to spoa, under rapid to a single backbone read. The log says why. |
+| `06a_miniasm/` *(per sample)* | `<sample>.miniasm.fasta` — the chosen contig, `<sample>.contig_choice.tsv` — every contig with its read support, coverage and internal-repeat status, and `<sample>.miniasm.log`, which is miniasm's own per-filter report plus the parameters used, the overlap count from minimap2 and the number of unitigs. **Empty fasta is normal**: under ligation that sample fell back to spoa, under rapid to a single backbone read. The log says why. |
 | `06b_spoa/` *(per sample)* | **ligation only.** `<sample>.spoa.fasta` — draft for low-depth samples and miniasm failures. |
 | `06c_backbone/` *(per sample)* | **rapid only.** `<sample>.backbone.fasta`, `<sample>.backbone.txt` and `<sample>.candidate_support.tsv` — the single read used as a draft when assembly produced nothing, how much of it the sample's own reads cover, the pool it was chosen from, the sample's read-length distribution, and the full ranking of the candidates considered. Read that report: the consensus can be neither longer than this backbone nor structurally different from it. |
 | `07_medaka/` *(per sample)* | `<sample>.medaka.fasta` — the polished consensus, header `><sample>_<run name>`. Under **ligation** prep this is the finished sequence (already primer-free and oriented, both done at the read level in stage 05), and the final output whenever `--region_type` is not `ITS`. Under **rapid** prep it still carries its primers — `07b_primer_trim/` holds the finished sequence. |
@@ -894,6 +895,12 @@ puts the least representative molecules on top. A chimeric backbone produces a
 clean, ITSx finds some regions and not others, and the sequence matches nothing
 in a database.
 
+Since v1.5.0 the same selection runs one stage earlier as well: when miniasm
+*does* produce contigs, the pipeline no longer takes the longest one but scores
+them the same way, writing the result to
+`06a_miniasm/<sample>/<sample>.contig_choice.tsv`. Both stages share
+`bin/select_draft.sh`.
+
 Since v1.4.0 candidates are **ranked by whether the sample's own reads support
 them**. The longest `--backbone_max_candidates` reads of the pool are scored by
 mapping every read of the sample onto all of them at once, and the winner is
@@ -906,11 +913,24 @@ change the outcome. Length still decides which candidates get *scored* — a
 backbone has to span the amplicon, and cannot be lengthened later — but no
 longer which one wins.
 
+**Read support cannot see a repeat, so there is a second test.** An inverted
+repeat makes a unitig fold back on itself and a concatemer carries the amplicon
+twice; in both cases the candidate is covered end to end by the very reads it
+duplicates, so it scores exactly like the genuine sequence — while being longer,
+which is how it won under the old rule. Measured on synthetic data, a genuine
+1,500 bp contig, an inverted repeat, a full hairpin, a concatemer and a tandem
+duplication all scored 98–99 % covered with every read. Each candidate is
+therefore also aligned **against itself**: a reverse-strand self-hit of at least
+`--backbone_min_repeat_span` is an inverted repeat or hairpin, a forward-strand
+one a tandem duplication or concatemer, and either disqualifies the candidate.
+Clean sequences produce no self-hit at all.
+
 Two files in `06c_backbone/<sample>/` record it:
 
 - `<sample>.candidate_support.tsv` — every candidate with its length, the
-  number of reads supporting it, the percentage of it they cover, and whether
-  it passed. The candidate the old rule would have taken is the longest one, so
+  number of reads supporting it, the percentage of it they cover, its
+  `repeat` status (`none`, `inverted`, `tandem` or `inverted+tandem`), whether
+  its length falls in the amplicon window, and whether it passed. The candidate the old rule would have taken is the longest one, so
   a glance shows whether the ranking changed anything.
 - `<sample>.backbone.txt` — the chosen backbone with its support and coverage,
   the pool it came from, and the sample's read-length distribution.
